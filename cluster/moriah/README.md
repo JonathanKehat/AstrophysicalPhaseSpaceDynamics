@@ -2,9 +2,9 @@
 
 Branch `error-diagnosis-cluster` of this repository holds the code, the Slurm scripts and the small inputs the jobs
 read (`cluster/moriah/inputs/`, 5 MB: the cached fits and data sets of the two mocks). Everything on the cluster
-lives in lab storage; the existing `venvs/judge` environment is used.
+lives in lab storage, in the project's own environment `venvs/phasespace` (`venvs/judge` is not modified).
 
-Order: clone → pilot (CPU) and GPU benchmark (one short job each) → decide → full submission → download.
+Order: clone → environment → pilot (CPU) and GPU benchmark (one short job each) → decide → full submission → download.
 
 ## 1. Moriah login node: clone
 
@@ -17,6 +17,16 @@ cd phasespace_diag
 
 (The repository is public, so the https clone needs no key. Later updates: `git pull --ff-only`, never while jobs
 are pending or running.)
+
+## 1b. The project's own environment (once, on a compute node)
+
+```bash
+cd /sci/labs/orenslone/$USER/phasespace_diag
+srun --account=orenslone --partition=glacier -c 4 --mem=8G -t 40 bash cluster/moriah/make_env.sh
+```
+
+Creates `/sci/labs/orenslone/$USER/venvs/phasespace` with the same Python and torch version as `judge`, plus numpy,
+scipy, pandas, matplotlib and scikit-learn; pip cache and temporary files in lab storage. Ends with `ENVIRONMENT OK`.
 
 ## 2. Moriah login node: the two short test jobs
 
@@ -34,14 +44,7 @@ cat run_diag/logs/pilot_*.out run_diag/logs/gpu_bench_*.out      # when both hav
 - The **GPU benchmark** runs no fit. It compares −lnL on the CPU and the GPU, times both, and times the GPU with
   the stars repeated 4× and 16× (can several fits share one GPU?). Last line: `GPU BENCH DONE: ...`.
 
-**Missing packages.** If either log reports a missing package (scipy is needed and was not in the list of the
-`judge` environment), install on an allocated CPU node, into lab storage, and submit the test again:
-
-```bash
-srun --account=orenslone --partition=glacier -c 2 --mem=4G -t 20 \
-    /sci/labs/orenslone/$USER/venvs/judge/bin/pip install \
-    --cache-dir /sci/labs/orenslone/$USER/pip-cache scipy scikit-learn
-```
+If a log reports a missing package, the environment of step 1b is not there or incomplete.
 
 ## 3. Moriah login node: the full submission (CPU), only after step 2
 
@@ -78,7 +81,7 @@ is set by the Task 2 jobs: about 10 hours typical, 24 at most, queue time exclud
 squeue -u $USER
 sacct -j JOB_ID --format=JobID,State,Elapsed,ExitCode,MaxRSS
 cd /sci/labs/orenslone/$USER/phasespace_diag/run_diag
-PYTHONPATH=.. /sci/labs/orenslone/$USER/venvs/judge/bin/python -m experiments.diag_cluster status
+PYTHONPATH=.. /sci/labs/orenslone/$USER/venvs/phasespace/bin/python -m experiments.diag_cluster status
 tail -3 logs/slurm_*_24.out
 ```
 

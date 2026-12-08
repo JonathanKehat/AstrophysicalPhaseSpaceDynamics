@@ -13,7 +13,7 @@
 # an index killed by the time limit continues from its saved state.
 set -euo pipefail
 CODE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-VENV_DIR="${VENV_DIR:-/sci/labs/orenslone/$USER/venvs/judge}"
+VENV_DIR="${VENV_DIR:-/sci/labs/orenslone/$USER/venvs/phasespace}"
 OUT_DIR="${OUT_DIR:-$CODE_DIR/run_diag}"
 MAX_PARALLEL="${MAX_PARALLEL:-8}"
 TIME="${TIME:-24:00:00}"; CPUS="${CPUS:-1}"; MEM="${MEM:-8G}"      # 1 core: 6 cores are only 1.7x faster per fit

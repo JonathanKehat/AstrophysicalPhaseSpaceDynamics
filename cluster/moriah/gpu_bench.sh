@@ -10,7 +10,7 @@
 #SBATCH --time=00:20:00
 
 set -euo pipefail
-VENV_DIR="${VENV_DIR:-/sci/labs/orenslone/$USER/venvs/judge}"
+VENV_DIR="${VENV_DIR:-/sci/labs/orenslone/$USER/venvs/phasespace}"
 CODE_DIR="${CODE_DIR:?CODE_DIR must be defined}"
 OUT_DIR="${OUT_DIR:?OUT_DIR must be defined}"
 cd "$OUT_DIR"
