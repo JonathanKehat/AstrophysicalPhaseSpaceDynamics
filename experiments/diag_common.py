@@ -32,6 +32,36 @@ THREADS = int(os.environ["OMP_NUM_THREADS"])
 torch.set_num_threads(THREADS)
 torch.set_default_dtype(torch.float64)
 
+# ---- the device (environment variable DIAG_DEVICE = cpu | cuda; 2026-12-08) ---------------------------------------
+# satellite_nn and its helpers build every tensor with torch's factory functions and no device argument, so the
+# whole fit moves to the GPU by making cuda torch's DEFAULT device BEFORE those modules are imported.  Three things
+# in the existing code assume the CPU, patched here for the GPU mode only (nothing changes with DIAG_DEVICE=cpu):
+#   * tensor.numpy() -> copies to the CPU first;
+#   * torch.rand(..., generator=<a CPU generator>) (the NN potentials' initial weights) -> drawn on the CPU, so
+#     the numbers are the same as in a CPU run, then moved;
+#   * saved states are stored as CPU tensors (state_of below), loadable on a machine without a GPU.
+# Measured on an L4 (2026-12-08, 20000 stars): 1.1 s per likelihood + gradient against 25 s on one glacier core.
+DEVICE = os.environ.get("DIAG_DEVICE", "cpu")
+if DEVICE != "cpu":
+    if not torch.cuda.is_available():
+        raise SystemExit(f"DIAG_DEVICE={DEVICE} but torch.cuda.is_available() is False: stopping (no CPU fallback)")
+    _numpy, _rand = torch.Tensor.numpy, torch.rand
+    torch.Tensor.numpy = lambda self, *a, **k: _numpy(self.cpu() if self.is_cuda else self, *a, **k)
+
+    def _rand_cpu_gen(*a, generator=None, **k):
+        if generator is not None and generator.device.type == "cpu":
+            return _rand(*a, generator=generator, device="cpu", **k).to(DEVICE)
+        return _rand(*a, generator=generator, **k)
+    torch.rand = _rand_cpu_gen
+    torch.set_default_device(DEVICE)
+
+
+def sync():
+    """Wait for the GPU (for timings)."""
+    if DEVICE != "cpu":
+        torch.cuda.synchronize()
+
+
 from experiments import satellite_nn as S            # noqa: E402
 from experiments import satellite_steps as ST        # noqa: E402
 
@@ -134,7 +164,7 @@ def f0_params(m):
 
 
 def state_of(m):
-    return {k: v.detach().clone() for k, v in m.state_dict().items()}
+    return {k: v.detach().cpu().clone() for k, v in m.state_dict().items()}
 
 
 # ---- the likelihood profiled over f0 at a fixed potential ---------------------------------------------------

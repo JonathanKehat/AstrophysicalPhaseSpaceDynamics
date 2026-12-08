@@ -4,7 +4,7 @@ Branch `error-diagnosis-cluster` of this repository holds the code, the Slurm sc
 read (`cluster/moriah/inputs/`, 5 MB: the cached fits and data sets of the two mocks). Everything on the cluster
 lives in lab storage, in the project's own environment `venvs/phasespace` (`venvs/judge` is not modified).
 
-Order: clone → environment → pilot (CPU) and GPU benchmark (one short job each) → decide → full submission → download.
+Order: clone → environment → pilot (CPU) and GPU test (one job each) → full submission → download.
 
 ## 1. Moriah login node: clone
 
@@ -28,41 +28,45 @@ srun --account=orenslone --partition=glacier -c 4 --mem=8G -t 40 bash cluster/mo
 Creates `/sci/labs/orenslone/$USER/venvs/phasespace` with the same Python and torch version as `judge`, plus numpy,
 scipy, pandas, matplotlib and scikit-learn; pip cache and temporary files in lab storage. Ends with `ENVIRONMENT OK`.
 
-## 2. Moriah login node: the two short test jobs
+## 2. Moriah login node: the test jobs
 
 ```bash
 cd /sci/labs/orenslone/$USER/phasespace_diag
-DRY_RUN=1 bash cluster/moriah/submit.sh        # prints the sbatch line of the full array, submits nothing
-PILOT=1 bash cluster/moriah/submit.sh          # glacier, 1 core, 20-minute limit
-GPU_BENCH=1 bash cluster/moriah/submit.sh      # catfish, one L4, 20-minute limit
+PILOT=1 bash cluster/moriah/submit.sh          # glacier, 1 core, 20-minute limit: packages + CPU timing
+GPU_TEST=1 bash cluster/moriah/submit.sh       # catfish, one L4, 1-hour limit: every job type, small, CPU vs GPU
 squeue -u $USER
-cat run_diag/logs/pilot_*.out run_diag/logs/gpu_bench_*.out      # when both have finished
+cat run_diag/logs/gpu_test_*.out               # when it has finished
 ```
 
-- The **pilot** checks the packages, loads the cached fits and times the likelihood on a `glacier` node. Last line:
-  `PILOT OK: one TDP likelihood + gradient on 20000 stars = X s on 1 thread(s) (laptop: 11.0 s -> scale factor ...)`.
-- The **GPU benchmark** runs no fit. It compares −lnL on the CPU and the GPU, times both, and times the GPU with
-  the stars repeated 4× and 16× (can several fits share one GPU?). Last line: `GPU BENCH DONE: ...`.
+The GPU test runs each kind of job on 1200 stars for a few optimiser steps, on the node's CPU and on the GPU,
+compares the numbers, and times the full 20000-star likelihood on the GPU. Its last line is
+`GPU SELFTEST PASSED: ...` or `NOT PASSED` with the failing steps listed above it.
 
-If a log reports a missing package, the environment of step 1b is not there or incomplete.
+Measured 2026-12-08: one TDP likelihood + gradient on 20000 stars takes 25.4 s on one `glacier` core (2.3× slower
+than the laptop's 11.0 s); the static likelihood takes 1.1 s on an L4.
 
-## 3. Moriah login node: the full submission (CPU), only after step 2
+## 3. Moriah login node: the full submission, only after the tests
+
+On GPUs (after `GPU SELFTEST PASSED`): 45 jobs, one L4 + 2 cores + 12 GB each, 12-hour limit, 8 at a time.
 
 ```bash
 cd /sci/labs/orenslone/$USER/phasespace_diag
-MAX_PARALLEL=45 bash cluster/moriah/submit.sh
+DRY_RUN=1 DEVICE=cuda bash cluster/moriah/submit.sh
+DEVICE=cuda MAX_PARALLEL=8 bash cluster/moriah/submit.sh
 ```
 
-45 jobs in one array, 1 core and 8 GB each, 24-hour limit. One core per job is deliberate: a fit is only 1.7×
-faster on 6 cores, so many single-core jobs side by side use the cluster best. Other settings: `MAX_PARALLEL`
-(default 8), `INDICES=43,44`, `TIME=12:00:00`, `CPUS=2`, `MEM=12G`, `MAIL_USER=...`, `OUT_DIR=...`.
+On CPUs instead: 45 jobs, 1 core + 8 GB each, 24-hour limit (`MAX_PARALLEL=45 bash cluster/moriah/submit.sh`).
+
+Other settings: `INDICES=43,44`, `TIME=...`, `CPUS=...`, `MEM=...`, `MAIL_USER=...`, `OUT_DIR=...`.
 Re-running the same command submits only what is neither complete nor in the queue; a job that hit the time limit
-continues from its saved state (a checkpoint every 25 likelihood evaluations).
+continues from its saved state (a checkpoint every 25 likelihood evaluations). Do not mix: a job started on one
+device can be continued on the other, but never run the same index on both at once.
 
 ## 4. The jobs
 
-`python -m experiments.diag_cluster list` prints the index of each. Hours are per job on one core at laptop speed
-(multiply by the pilot's scale factor); "at most" = every fit runs to its evaluation cap.
+`python -m experiments.diag_cluster list` prints the index of each. Hours are per job on ONE CPU CORE at laptop
+speed: multiply by 2.3 for a `glacier` core; on an L4 expect roughly a tenth of the laptop figure (to be confirmed
+by the GPU test's TDP timing). "At most" = every fit runs to its evaluation cap.
 
 | Indices | Jobs | Content | Hours per job |
 |---|---:|---|---|
@@ -72,8 +76,7 @@ continues from its saved state (a checkpoint every 25 likelihood evaluations).
 | 31–42 | 12 | Task 4: extreme TDP, 20000 stars, 2 / 8 / 24 hidden units (2 mocks × 3 data sets × cases A, B) | at most 15 |
 | 43–44 | 2 | Task 5: error vs number of stars, error scale, max \|z\| (one per mock) | about 2.5 |
 
-Total: roughly 250 core-hours typical, 550 if every fit runs to its cap. With all 45 running at once the wall clock
-is set by the Task 2 jobs: about 10 hours typical, 24 at most, queue time excluded.
+Total at laptop speed: roughly 250 core-hours typical, 550 if every fit runs to its cap.
 
 ## 5. Monitoring (login node)
 
@@ -93,7 +96,7 @@ the configuration, git commit, node and elapsed time).
 ```text
 phasespace_diag/                     the clone
     run_diag/                        (git-ignored)
-        logs/slurm_<array>_<index>.out|.err, pilot_<job>.out, gpu_bench_<job>.out
+        logs/slurm_<array>_<index>.out|.err, pilot_<job>.out, gpu_test_<job>.out
         results/DIAG_*.json, *.part-*.json, *.npz, *.pt       the new results
         results/DIAG_done/<index>_<name>.json                  completion records
         results/*_cmp_s*.pkl, *_data_s*.npz                    the inputs (copied once from cluster/moriah/inputs/)

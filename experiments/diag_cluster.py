@@ -60,7 +60,8 @@ def _meta():
     import numpy
     import torch
     m = dict(host=platform.node(), python=platform.python_version(), torch=torch.__version__, numpy=numpy.__version__,
-             threads=torch.get_num_threads(), slurm_job=os.environ.get("SLURM_JOB_ID"),
+             threads=torch.get_num_threads(), device=os.environ.get("DIAG_DEVICE", "cpu"),
+             gpu=torch.cuda.get_device_name(0) if os.environ.get("DIAG_DEVICE", "cpu") != "cpu" else None, slurm_job=os.environ.get("SLURM_JOB_ID"),
              slurm_array=os.environ.get("SLURM_ARRAY_JOB_ID"), slurm_task=os.environ.get("SLURM_ARRAY_TASK_ID"))
     code = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     try:

@@ -13,7 +13,7 @@ OUT_DIR="${OUT_DIR:?OUT_DIR must be defined}"
 cd "$OUT_DIR"                                   # the code reads and writes ./results/
 source "$VENV_DIR/bin/activate"
 export PYTHONPATH="$CODE_DIR:${PYTHONPATH:-}"
-export PYTHONUNBUFFERED=1 MPLBACKEND=Agg SNN_ERRORS=1
+export PYTHONUNBUFFERED=1 MPLBACKEND=Agg SNN_ERRORS=1 DIAG_DEVICE="${DIAG_DEVICE:-cpu}"   # cuda: stops if no GPU
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 export MKL_NUM_THREADS="$OMP_NUM_THREADS"
 export MPLCONFIGDIR="$OUT_DIR/.mplconfig"       # not in the 5 GB home
