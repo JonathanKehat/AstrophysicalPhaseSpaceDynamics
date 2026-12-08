@@ -27,7 +27,7 @@ a lam -> the flow memorises the training stars (spiral fits); too large -> it
 cannot make the core+wings shape.  Held-out NLL measures exactly that balance,
 and is also the reported measure of how well f0 is recovered.
 
-PIPELINE (each stage cached in results/PF2w_*.pkl):
+PIPELINE (each stage cached in results/PF2w_<DATA_TAG>_*.pkl):
   0. candidate_teeth -- affine closed-form comb over (h, dt) on 4000 stars; the
      M deepest teeth.  PROPOSALS only: the affine model never decides.
   1. lambda_scan     -- 5-fold held-out NLL at every (tooth, penalty, lam).
@@ -53,13 +53,22 @@ import numpy as np
 import torch
 
 from experiments import common as C
+from fitter import torch_back_integrate
 
 RESULTS = os.path.join(os.path.dirname(__file__), os.pardir, "results")
 
-# ---- the data: same as the P2W notebook ----------------------------------------
-COMPS = [(0.0, 15.0), (0.0, 60.0)]
+# ---- the data ---------------------------------------------------------------------
+# 2026-10-20: was 0.6 N(0,15) + 0.4 N(0,60) (the P2W dataset).  With the shared
+# sigma_z = sz_eq(20) = 259 pc, the 15 core is z-elongated and the 60 wings
+# w-elongated, so their m=2 angle modulations have OPPOSITE sign and cancel ->
+# no visible spiral at t_obs.  8 & 24 are both colder than the 20 km/s equilibrium
+# of that sigma_z, the modulations add, and the t=400 Myr snapshot is a clear
+# Gaia-like spiral in the raw density (std w = 16.7 km/s, w excess kurtosis 2.6).
+COMPS = [(0.0, 8.0), (0.0, 24.0)]
 WEIGHTS = [0.6, 0.4]
 SEED = 3
+# cache tag: old 15/60 results (results/PF2w_<name>.pkl) are kept but never reused
+DATA_TAG = "w" + "-".join(f"{s:g}" for _, s in COMPS)
 
 # ---- the flow: ZWNormalizingFlow(c couplings, hidden) --------------------------
 # 3 couplings (w|z, z|w, w|z) is the smallest stack that can make a NON-Gaussian
@@ -73,6 +82,7 @@ LR = 1e-2
 N_LBFGS = 200
 N_PEN = 4000            # points the Fisher penalty is estimated on (fixed subset)
 
+# (Calibration below is for the OLD 15/60 data; lambda_scan re-picks lam* anyway.)
 # Calibrated 2026-10-01 on 16000 stars at h=250: unpenalised excess Fisher of the
 # fitted f0 is 2.2 at dt=400 but 7.0 at 437 and 10.0 at 348; lam=0.01 halves it
 # at the truth for 60 nats and puts the truth first by ~450 nats.  |theta|^2 is
@@ -237,7 +247,7 @@ def _pool_map(fn, jobs, z, w, workers):
 
 
 def _cache(name, build, force):
-    path = os.path.join(RESULTS, f"PF2w_{name}.pkl")
+    path = os.path.join(RESULTS, f"PF2w_{DATA_TAG}_{name}.pkl")
     if not force and os.path.exists(path):
         with open(path, "rb") as f:
             return pickle.load(f)
@@ -579,7 +589,7 @@ def hop_fit(z, w, scan, starts=HOP_STARTS_2W, force=False, **kw):
     Same algorithm as the Gaussian notebook's `local="joint"` runs; patience
     15 / at most 40 hops (each hop ~1 min here vs ~10 s for the affine map)."""
     opts = dict(starts=starts, seeds=(0,), flow="zw114", local="joint",
-                lam=scan["lam"], pen=scan["kind"], data_tag="2w", dh=20.0,
+                lam=scan["lam"], pen=scan["kind"], data_tag=f"2w_{DATA_TAG}", dh=20.0,
                 ddt=2.0, patience=15, n_iter=40, force=force)
     opts.update(kw)
     return C.run_hop_study(z, w, **opts)
@@ -739,6 +749,255 @@ def plot_run_fits(z, w, hop, title=None, ng=160):
                                        bbox_to_anchor=(1.01, 0.5))
     if title:
         fig.suptitle(title, fontsize=13)
+    fig.tight_layout()
+    return fig
+
+
+# ---- per-fit potential + Boltzmann df/dt (as C.plot_fit_by_fit, with Delta t) ---
+#   df/dt|_partial = -w df/dz + Phi'(z) df/dw   (collisionless Boltzmann)
+#   Each fit's f at t_obs is f0_fit(B_{h,dt}(z, w)) -- back-integration at ITS OWN
+#   (h, Delta t); gradients by autograd through the integrator.
+def _true_logf0_torch(z0, w0):
+    lz = -0.5 * (z0 / C.Z0_SIGMA) ** 2 - math.log(math.sqrt(2 * math.pi) * C.Z0_SIGMA)
+    fw = sum(a * torch.exp(-0.5 * ((w0 - mu) / s) ** 2) / (math.sqrt(2 * math.pi) * s)
+             for a, (mu, s) in zip(WEIGHTS, COMPS))
+    return lz + torch.log(fw)
+
+
+def _f_grads_dt(logf0, h, dt, Z, W):
+    z = torch.tensor(Z.ravel(), requires_grad=True)
+    w = torch.tensor(W.ravel(), requires_grad=True)
+    zb, wb = torch_back_integrate(z, w, float(dt), torch.tensor(float(h)), C.sim,
+                                  dt_step_myr=C.DT_STEP)
+    lp = logf0(zb, wb)
+    gz, gw = torch.autograd.grad(lp.sum(), (z, w))
+    f = torch.exp(lp).detach()
+    return f, f * gz, f * gw, z.detach(), w.detach()
+
+
+def dfdt_maps_hop(z, w, hop, zlim, wlim, ng=160):
+    """Potential + Boltzmann df/dt at t_obs for the truth and EVERY basin-hop run,
+    on a (zlim x wlim) grid; per run also the 1-D marginals at t=0 and t_obs.
+    Same quantities as hop_hdm.dfdt_maps, for the two-width truth and free dt."""
+    from experiments import hop_hdm as H
+    zg = np.linspace(*zlim, ng); wg = np.linspace(*wlim, ng)
+    Z, W = np.meshgrid(zg, wg)
+    shape = Z.shape
+    f_t, fz, fw, zz, ww = _f_grads_dt(_true_logf0_torch, C.H_TRUE, C.DT_TRUE, Z, W)
+    d_true = H._dfdt(fz, fw, zz, ww, C.H_TRUE)
+    with torch.no_grad():                       # finite-difference check of the truth
+        fp, fm = (torch.exp(_true_logf0_torch(*torch_back_integrate(
+            zz, ww, C.DT_TRUE + s, torch.tensor(C.H_TRUE), C.sim, dt_step_myr=C.DT_STEP)))
+            for s in (1.0, -1.0))
+    d_fd = (fp - fm) / 2.0
+    nrm = float(torch.linalg.norm(d_true))
+    zp = np.linspace(*zlim, 300)
+    # marginal grids: t=0 from the TRUE back-integrated cloud, t_obs from the data
+    z0d, w0d = C.backint(z, w, C.H_TRUE, t_obs=C.DT_TRUE, dt_step=C.DT_STEP)
+    zq0, wq0 = np.percentile(np.abs(z0d), 99.5) * 1.1, np.percentile(np.abs(w0d), 99.5) * 1.1
+    zqt, wqt = np.percentile(np.abs(z), 99.5) * 1.1, np.percentile(np.abs(w), 99.5) * 1.1
+    zg0, wg0 = np.linspace(-zq0, zq0, 200), np.linspace(-wq0, wq0, 200)
+    zgt, wgt = np.linspace(-zqt, zqt, 200), np.linspace(-wqt, wqt, 200)
+    tz0, tw0 = _marginals_on_grid(true_logf0, zg0, wg0)
+    tzt, twt = _marginals_on_grid(_obs_logp(true_logf0, C.H_TRUE, C.DT_TRUE), zgt, wgt)
+    out = dict(zg=zg, wg=wg, true=d_true.numpy().reshape(shape), fd=d_fd.numpy().reshape(shape),
+               fd_rel=float(torch.linalg.norm(d_fd - d_true)) / nrm,
+               fd_rel_flip=float(torch.linalg.norm(d_fd + d_true)) / nrm,
+               zphi=zp, phi_true=H.potential(zp, C.H_TRUE),
+               zg0=zg0, wg0=wg0, zgt=zgt, wgt=wgt, true_z0=tz0, true_w0=tw0,
+               true_zt=tzt, true_wt=twt, z0_data=z0d, w0_data=w0d, runs=[])
+    for r in sorted(hop["runs"], key=lambda r: r["J_full"]):
+        fl = _joint_flow(hop, r); fl.eval()
+        f, fz, fw, zz, ww = _f_grads_dt(fl.log_prob, r["h_fit"], r["dt_fit"], Z, W)
+        d = H._dfdt(fz, fw, zz, ww, r["h_fit"])
+        d_tphi = H._dfdt(fz, fw, zz, ww, C.H_TRUE)
+        e, e_phi, e_f = d - d_true, d - d_tphi, d_tphi - d_true
+
+        def f0lp(a, b, fl=fl):
+            with torch.no_grad():
+                return fl.log_prob(torch.tensor(a), torch.tensor(b)).numpy()
+        fz0, fw0 = _marginals_on_grid(f0lp, zg0, wg0)
+        fzt, fwt = _marginals_on_grid(_obs_logp(f0lp, r["h_fit"], r["dt_fit"]), zgt, wgt)
+        out["runs"].append(dict(
+            run=r, h=r["h_fit"], dt=r["dt_fit"], phi=H.potential(zp, r["h_fit"]),
+            f_rel=float(torch.linalg.norm(f - f_t) / torch.linalg.norm(f_t)),
+            dfdt=d.numpy().reshape(shape), err=e.numpy().reshape(shape),
+            rel=float(torch.linalg.norm(e)) / nrm, rel_phi=float(torch.linalg.norm(e_phi)) / nrm,
+            rel_f=float(torch.linalg.norm(e_f)) / nrm,
+            fit_z0=fz0, fit_w0=fw0, fit_zt=fzt, fit_wt=fwt))
+    return out
+
+
+def plot_fit_by_fit_hop(z, w, hop, err=None, zlim=None, wlim=None):
+    """Two-width analogue of C.plot_fit_by_fit: figure 0 = the Boltzmann equation
+    and its finite-difference check on the truth; then ONE figure per basin-hop
+    run (best J first): top = z, w marginals at t=0 and t=400 Myr (true dashed,
+    fit red, data grey); bottom = Phi(z) at h_fit vs true, TRUE df/dt, the fit's
+    df/dt (own f0, own h, own Delta t) and fit - true split into potential / f
+    parts.  Same colour scale in every df/dt panel.  `err` = hop_errors(...)
+    puts the Hessian error bars on the best run."""
+    import matplotlib.pyplot as plt
+    if zlim is None:
+        zc = np.percentile(np.abs(z - np.median(z)), 97.0); zlim = (-zc, zc)
+    if wlim is None:
+        wc = np.percentile(np.abs(w - np.median(w)), 97.0)
+        wlim = (np.median(w) - wc, np.median(w) + wc)
+    D = dfdt_maps_hop(z, w, hop, zlim, wlim)
+    ext = [D["zg"][0], D["zg"][-1], D["wg"][0], D["wg"][-1]]
+    vmax = float(np.abs(D["true"]).max())
+    kw = dict(origin="lower", extent=ext, aspect="auto", cmap="RdBu_r", vmin=-vmax, vmax=vmax)
+    cbl = r"$\partial f/\partial t$  [Myr$^{-1}$ pc$^{-1}$ (km/s)$^{-1}$]"
+    figs = []
+
+    fig, ax = plt.subplots(1, 3, figsize=(20, 6), layout="constrained",
+                           gridspec_kw=dict(width_ratios=[1.1, 1, 1]))
+    ax[0].axis("off")
+    ax[0].text(0.0, 0.5,
+               "Collisionless Boltzmann  ($\\dot z=w,\\ \\dot w=-\\partial_z\\Phi$):\n\n"
+               r"$\dfrac{\partial f}{\partial t} = -\,w\,\dfrac{\partial f}{\partial z}"
+               r" + \dfrac{\partial \Phi}{\partial z}\,\dfrac{\partial f}{\partial w}$"
+               "\n\nfinite-difference check on the truth:\n"
+               r"$[f(t{+}1)-f(t{-}1)]\,/\,2$ Myr  vs  the equation"
+               f"\n   rel. error  {100*D['fd_rel']:.1f}%"
+               f"\n   (sign-flipped form: {100*D['fd_rel_flip']:.0f}%)",
+               fontsize=14, va="center", transform=ax[0].transAxes)
+    im = ax[1].imshow(D["true"], **kw)
+    ax[1].set_title(r"TRUE $\partial f/\partial t$ at $t=400$ Myr (Boltzmann)")
+    ax[2].imshow(D["fd"], **kw)
+    ax[2].set_title(r"TRUE $\partial f/\partial t$ by finite difference in $t$")
+    for a in ax[1:]:
+        a.set_xlabel(r"$z$ [pc]"); a.set_ylabel(r"$w$ [km/s]")
+    fig.colorbar(im, ax=ax[1:], label=cbl, shrink=0.9)
+    fig.suptitle(rf"Boltzmann $\partial f/\partial t$ — truth ($h={C.H_TRUE:.0f}$ pc, "
+                 rf"$\Delta t={C.DT_TRUE:.0f}$ Myr, two-width $f_0$)", fontsize=14)
+    figs.append(fig); plt.show()
+
+    Jb = D["runs"][0]["run"]["J_full"]
+    mcols = [("zg0", "true_z0", "fit_z0", "z0_data", r"$z_0$ [pc]", r"$z$ marginal, $t=0$"),
+             ("wg0", "true_w0", "fit_w0", "w0_data", r"$w_0$ [km/s]", r"$w$ marginal, $t=0$"),
+             ("zgt", "true_zt", "fit_zt", None, r"$z$ [pc]", r"$z$ marginal, $t=400$ Myr"),
+             ("wgt", "true_wt", "fit_wt", None, r"$w$ [km/s]", r"$w$ marginal, $t=400$ Myr")]
+    for k, dm in enumerate(D["runs"]):
+        r = dm["run"]
+        fig, ax = plt.subplots(2, 4, figsize=(22, 11), layout="constrained")
+        fig.get_layout_engine().set(w_pad=0.08, wspace=0.06)
+        for j, (gk, tk, fk, dk, xl, ttl) in enumerate(mcols):
+            a = ax[0, j]
+            data = D[dk] if dk else (z if j == 2 else w)
+            a.hist(data, bins=80, range=(D[gk][0], D[gk][-1]), density=True,
+                   color="0.75", alpha=0.6, label="data")
+            a.plot(D[gk], D[tk], "k--", lw=2.0, label="true $f_0$")
+            a.plot(D[gk], dm[fk], color="C3", lw=2.0, label="fitted $f_0$")
+            a.set_xlabel(xl); a.set_title(ttl); a.set_ylabel("density")
+        ax[0, 0].legend(fontsize=10)
+        a = ax[1, 0]
+        a.plot(D["zphi"], dm["phi"], color="C3", lw=3.0, alpha=0.6, zorder=1,
+               label=f"fit ($h={dm['h']:.0f}$)")
+        a.plot(D["zphi"], D["phi_true"], "k--", lw=1.6, zorder=2,
+               label=f"true ($h={C.H_TRUE:.0f}$)")
+        a.set_xlabel(r"$z$ [pc]"); a.set_ylabel(r"$\Phi$ [(km/s)$^2$]")
+        a2 = a.twinx()
+        a2.plot(D["zphi"], dm["phi"] - D["phi_true"], color="C0", lw=1.5, ls=":",
+                label=r"$\Phi_{\rm fit}-\Phi_{\rm true}$ (right axis)")
+        a2.set_ylabel(r"$\Phi_{\rm fit}-\Phi_{\rm true}$ [(km/s)$^2$] (dotted)", color="C0")
+        a2.tick_params(axis="y", colors="C0")
+        h1, l1 = a.get_legend_handles_labels(); h2, l2 = a2.get_legend_handles_labels()
+        a2.legend(h1 + h2, l1 + l2, fontsize=10, loc="upper center")
+        phi_rel = np.linalg.norm(dm["phi"] - D["phi_true"]) / np.linalg.norm(D["phi_true"])
+        a.set_title(r"potential $\Phi(z)$:  fitted $-$ true  " f"{100*phi_rel:.1f}%")
+        im = ax[1, 1].imshow(D["true"], **kw)
+        ax[1, 1].set_title(r"TRUE $\partial f/\partial t$")
+        ax[1, 2].imshow(dm["dfdt"], **kw)
+        ax[1, 2].set_title(r"FITTED $\partial f/\partial t$ (own $f_0$, $h$, $\Delta t$)")
+        ax[1, 3].imshow(dm["err"], **kw)
+        ax[1, 3].set_title(r"fitted $-$ true:  " f"{100*dm['rel']:.0f}% "
+                           f"(potential {100*dm['rel_phi']:.0f}%, $f$ {100*dm['rel_f']:.0f}%)")
+        for a in ax[1, 1:]:
+            a.set_xlabel(r"$z$ [pc]"); a.set_ylabel(r"$w$ [km/s]")
+        fig.colorbar(im, ax=ax[1, 1:], label=cbl, shrink=0.9, pad=0.01)
+        if k == 0 and err is not None:
+            hs = f"{dm['h']:.1f}\\pm{err['sig_h']:.1f}"
+            ds = f"{dm['dt']:.2f}\\pm{err['sig_dt']:.2f}"
+        else:
+            hs, ds = f"{dm['h']:.1f}", f"{dm['dt']:.2f}"
+        tag = "BEST" if k == 0 else f"run {k + 1}"
+        eqs = (r"$\epsilon_\Phi=" f"{100*phi_rel:.1f}" r"\%$      "
+               r"$\epsilon_f=\Vert f_{\rm fit}-f_{\rm true}\Vert_2/\Vert f_{\rm true}\Vert_2="
+               f"{100*dm['f_rel']:.1f}" r"\%$      "
+               r"$\epsilon_{\partial_t f}=" f"{100*dm['rel']:.0f}" r"\%$"
+               f"   (potential part {100*dm['rel_phi']:.0f}%, $f$ part {100*dm['rel_f']:.0f}%)")
+        fig.suptitle(f"{tag}: start ({r['h_init']:.0f} pc, {r['dt_init']:.0f} Myr) $\\to$ "
+                     f"$h={hs}$ pc, $\\Delta t={ds}$ Myr   "
+                     f"(truth {C.H_TRUE:.0f}, {C.DT_TRUE:.0f});   $\\Delta J$={r['J_full'] - Jb:.1f}\n"
+                     + eqs, fontsize=17, fontweight="bold", linespacing=1.8)
+        figs.append(fig); plt.show()
+    return figs
+
+
+def plot_phase_space_density_hop(z, w, hop, zlim=None, wlim=None, ng=140, n_lev=5,
+                                 n_scatter=6000, s=3):
+    """Two-width analogue of C.plot_phase_space_density: ONE ROW per basin-hop run
+    (best J first), two columns (t=0 and t=400 Myr).  Each panel: the TRUE f
+    (black solid contours) and the run's FITTED f (red dashed, same levels) over
+    the stars (grey).  t=0: f0 itself, stars back-integrated at the run's OWN
+    (h, Delta t) -- what that fit sees.  t=400 Myr: true f0 carried with the true
+    (h, Delta t), the fit's f0 with its own; stars = the observed data.
+    `zlim`/`wlim` = window at t=400 Myr; the t=0 window is the 97th percentile of
+    the cloud back-integrated at the truth."""
+    import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
+    def win(a):
+        c = np.percentile(np.abs(a - np.median(a)), 97.0) * 1.15
+        return (np.median(a) - c, np.median(a) + c)
+    zlim = zlim or win(z); wlim = wlim or win(w)
+    z0t, w0t = C.backint(z, w, C.H_TRUE, t_obs=C.DT_TRUE, dt_step=C.DT_STEP)
+    zlim0, wlim0 = win(z0t), win(w0t)
+    grids = [(np.linspace(*zlim0, ng), np.linspace(*wlim0, ng)),
+             (np.linspace(*zlim, ng), np.linspace(*wlim, ng))]
+    G = [np.meshgrid(zg, wg) for zg, wg in grids]
+
+    def dens(lp, k):
+        Z, W = G[k]
+        return np.exp(lp(Z.ravel(), W.ravel())).reshape(Z.shape)
+    true_maps = [dens(true_logf0, 0), dens(_obs_logp(true_logf0, C.H_TRUE, C.DT_TRUE), 1)]
+    rng = np.random.default_rng(0)
+    sel = rng.choice(z.size, min(n_scatter, z.size), replace=False)
+    runs = sorted(hop["runs"], key=lambda r: r["J_full"])
+    Jb = runs[0]["J_full"]
+    lv = np.linspace(0.1, 0.9, n_lev)
+    n = len(runs)
+    fig, ax = plt.subplots(n, 2, figsize=(12, 3.6 * n), squeeze=False)
+    for i, r in enumerate(runs):
+        fl = _joint_flow(hop, r); fl.eval()
+
+        def f0lp(a, b, fl=fl):
+            with torch.no_grad():
+                return fl.log_prob(torch.tensor(a), torch.tensor(b)).numpy()
+        zb, wb = C.backint(z[sel], w[sel], r["h_fit"], t_obs=r["dt_fit"], dt_step=C.DT_STEP)
+        fit_maps = [dens(f0lp, 0), dens(_obs_logp(f0lp, r["h_fit"], r["dt_fit"]), 1)]
+        pts = [(zb, wb), (z[sel], w[sel])]
+        for j, ttl in enumerate((r"$t=0$", r"$t=400$ Myr")):
+            a = ax[i, j]
+            (zg, wg), tg, fg = grids[j], true_maps[j], fit_maps[j]
+            a.scatter(*pts[j], s=s, c="0.55", alpha=0.25, linewidths=0, rasterized=True, zorder=1)
+            levels = float(tg.max()) * lv
+            a.contour(zg, wg, tg, levels=levels, colors="k", linewidths=1.3, zorder=3)
+            a.contour(zg, wg, fg, levels=levels, colors="crimson", linewidths=1.3,
+                      linestyles="--", zorder=4)
+            a.set_xlim(zg[0], zg[-1]); a.set_ylim(wg[0], wg[-1])
+            a.set_xlabel(r"$z$ [pc]"); a.set_ylabel(r"$w$ [km/s]")
+            if i == 0:
+                a.set_title(ttl, fontsize=11)
+        ax[i, 0].set_ylabel(("BEST" if i == 0 else f"run {i + 1}")
+                            + f"\n$h={r['h_fit']:.0f}$ pc, $\\Delta t={r['dt_fit']:.1f}$ Myr"
+                            + f"\n$\\Delta J$={r['J_full'] - Jb:.1f}\n\n$w$ [km/s]", fontsize=9)
+    handles = [Line2D([0], [0], color="k", lw=1.3, label=r"true $f$"),
+               Line2D([0], [0], color="crimson", lw=1.3, ls="--", label=r"fitted $f$"),
+               Line2D([0], [0], marker="o", color="none", markerfacecolor="0.55",
+                      markersize=5, label="stars")]
+    ax[0, 0].legend(handles=handles, loc="upper right", fontsize=8, framealpha=0.9)
+    fig.suptitle("True (black) vs fitted (red) phase-space density per run — "
+                 rf"truth $h={C.H_TRUE:.0f}$ pc, $\Delta t={C.DT_TRUE:.0f}$ Myr", fontsize=13, y=1.0)
     fig.tight_layout()
     return fig
 

@@ -32,3 +32,8 @@ results/*
 results/hyperopt_jobs/
 logs/
 *.err
+
+# --- error-diagnosis cluster runs (cluster/moriah) ---
+run_diag/
+diag_bundle.tar.gz
+DIAG_MANIFEST.json

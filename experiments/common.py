@@ -543,6 +543,11 @@ def fit_all_models_for_density(z, w, true_pdf_z, true_pdf_w, n_show=4000,
                 z_obs=zs, w_obs=ws, h_true=H_TRUE)
 
 
+def t_lab(res):
+    """'$t=<t_obs>$ Myr' for a result (T_OBS unless the result stores its own)."""
+    return rf"$t={res.get('t_obs', T_OBS):.0f}$ Myr"
+
+
 def plot_phase_space_density(res, title=None, s=4, n_lev=5, zlim=None, wlim=None):
     """One ROW per fit, TWO columns (t=0 and t=400 Myr).  In EACH panel the TRUE
     f_0 (black solid contours) and the FITTED f_0 (red dashed contours) are drawn
@@ -569,7 +574,7 @@ def plot_phase_space_density(res, title=None, s=4, n_lev=5, zlim=None, wlim=None
     fig, ax = plt.subplots(n, 2, figsize=(11.5, 3.4 * n), squeeze=False)
     for i, m in enumerate(models):
         cols = [(zg0, wg0, true0, m["fit0"], m["z0"], m["w0"], r"$t=0$"),
-                (zgt, wgt, truet, m["fitt"], zo, wo, r"$t=400$ Myr")]
+                (zgt, wgt, truet, m["fitt"], zo, wo, t_lab(res))]
         for j, (zg, wg, tg, fg, zd, wd, ttl) in enumerate(cols):
             a = ax[i, j]
             a.scatter(zd, wd, s=s, c="0.55", alpha=0.25, linewidths=0,
@@ -596,7 +601,7 @@ def plot_phase_space_density(res, title=None, s=4, n_lev=5, zlim=None, wlim=None
                     framealpha=0.9)
     fig.suptitle(title or "True (black) vs fitted (red) $f_0$ with data, per fit "
                  rf'— truth $h={res["h_true"]:.0f}$ pc; f_0 at $t=0$ and evolved '
-                 "to $t=400$ Myr", fontsize=13, y=1.0)
+                 "to " + t_lab(res), fontsize=13, y=1.0)
     fig.tight_layout()
     return fig
 
@@ -714,21 +719,44 @@ def fit_all_models_distributions(z, w, true_pdf_z, true_pdf_w, inits=250.0,
                 z0_data=z0d, w0_data=w0d, z_data=z, w_data=w)
 
 
-def plot_all_models_distributions(res, title=None):
-    """Grid of true-vs-fitted 1-D marginals, one ROW per fit and four columns:
-    (z, w) at t=0 and (z, w) evolved to t_obs.  True f_0 dashed, fitted solid,
-    data histogram faint."""
+def plot_all_models_distributions(res, title=None, zlim=None, wlim=None, dfdt=True):
+    """Grid of true-vs-fitted 1-D marginals, one ROW per fit: (z, w) at t=0 and
+    (z, w) evolved to t_obs.  True f_0 dashed, fitted solid, data histogram faint.
+
+    For a basin-hop result (`res["runs"]`, see experiments/hop_hdm.py) and
+    dfdt=True, three more columns per fit, all at t_obs:
+      * the potential Phi(z) of the fit's h (true dashed) and Phi_fit - Phi_true;
+      * the fit's Boltzmann time derivative
+            df/dt|_partial = -w df/dz + Phi'(z) df/dw
+        (its own f, its own Phi);
+      * its error against the true df/dt, split into the part due to the
+        potential alone, (Phi'_fit - Phi'_true) df_fit/dw, and the part due to f.
+    plus a top row with the true Phi, the true df/dt, and the finite-difference
+    check of the equation.  `zlim`/`wlim` set the 2-D window (default: 97th
+    percentile of the data)."""
     import matplotlib.pyplot as plt
     models = res["models"]
     n = len(models)
-    fig, ax = plt.subplots(n, 4, figsize=(17, 2.7 * n), squeeze=False)
+    show_dt = bool(dfdt) and "runs" in res
+    if show_dt:
+        from experiments import hop_hdm as _H
+        z, w = res["z_data"], res["w_data"]
+        if zlim is None:
+            zc = np.percentile(np.abs(z - np.median(z)), 97.0); zlim = (-zc, zc)
+        if wlim is None:
+            wc = np.percentile(np.abs(w - np.median(w)), 97.0)
+            wlim = (np.median(w) - wc, np.median(w) + wc)
+        D = _H.dfdt_maps(res, zlim, wlim)
+    ncol, r0 = (7, 1) if show_dt else (4, 0)
+    fig, ax = plt.subplots(n + r0, ncol, figsize=(4.2 * ncol, 2.9 * (n + r0)),
+                           squeeze=False)
     col = [("zg0", "true_z0", "fit_z0", "z0_data", r"$z_0$ [pc]", r"$z$ marginal, $t=0$"),
            ("wg0", "true_w0", "fit_w0", "w0_data", r"$w_0$ [km/s]", r"$w$ marginal, $t=0$"),
            ("zgt", "true_zt", "fit_zt", "z_data",  r"$z$ [pc]",    r"$z$ marginal, $t=400$ Myr"),
            ("wgt", "true_wt", "fit_wt", "w_data",  r"$w$ [km/s]",  r"$w$ marginal, $t=400$ Myr")]
     for i, m in enumerate(models):
         for j, (gk, tk, fk, dk, xl, ttl) in enumerate(col):
-            a = ax[i, j]
+            a = ax[i + r0, j]
             a.hist(res[dk], bins=60, density=True, color="0.75", alpha=0.6,
                    label="data" if (i == 0 and j == 0) else None)
             a.plot(res[gk], res[tk], "k--", lw=1.8,
@@ -738,14 +766,356 @@ def plot_all_models_distributions(res, title=None):
             a.set_xlabel(xl)
             if i == 0:
                 a.set_title(ttl, fontsize=10)
-        ax[i, 0].set_ylabel(f'{m["kind"]} {m["label"]}\n'
-                            fr'$h={m["h"]:.0f}$ pc' + "\n\ndensity", fontsize=9)
-    ax[0, 0].legend(fontsize=8)
+        ax[i + r0, 0].set_ylabel(f'{m["kind"]} {m["label"]}\n'
+                                 fr'$h={m["h"]:.0f}$ pc' + "\n\ndensity", fontsize=9)
+    ax[r0, 0].legend(fontsize=8)
+
+    if show_dt:
+        ext = [D["zg"][0], D["zg"][-1], D["wg"][0], D["wg"][-1]]
+        vmax = float(np.abs(D["true"]).max())
+        kw = dict(origin="lower", extent=ext, aspect="auto", cmap="RdBu_r",
+                  vmin=-vmax, vmax=vmax)
+        # --- top row: the truth + the equation check
+        for j in range(4):
+            ax[0, j].axis("off")
+        ax[0, 0].text(0.0, 0.5,
+                      "Collisionless Boltzmann  ($\\dot z=w,\\ \\dot w=-\\partial_z\\Phi$):\n\n"
+                      r"$\frac{\partial f}{\partial t} = -\,w\,\frac{\partial f}{\partial z}"
+                      r" + \frac{\partial \Phi}{\partial z}\,\frac{\partial f}{\partial w}$"
+                      "\n\nfinite-difference check on the truth,\n"
+                      r"$[f(t{+}1)-f(t{-}1)]/2$ Myr vs the equation:"
+                      f"\n  rel. error {D['fd_rel']:.3f}   (sign-flipped form: {D['fd_rel_flip']:.2f})",
+                      fontsize=11, va="center", transform=ax[0, 0].transAxes)
+        a = ax[0, 4]
+        a.plot(D["zphi"], D["phi_true"], "k-", lw=1.8)
+        a.set_title(r"true potential $\Phi(z)$, $h=%.0f$ pc" % res["h_true"], fontsize=10)
+        a.set_xlabel(r"$z$ [pc]"); a.set_ylabel(r"$\Phi$ [(km/s)$^2$]")
+        im = ax[0, 5].imshow(D["true"], **kw)
+        ax[0, 5].set_title(r"TRUE $\partial f/\partial t$ at $t=400$ Myr", fontsize=10)
+        ax[0, 5].set_xlabel(r"$z$ [pc]"); ax[0, 5].set_ylabel(r"$w$ [km/s]")
+        fig.colorbar(im, ax=ax[0, 5], label=r"Myr$^{-1}$ pc$^{-1}$ (km/s)$^{-1}$")
+        ax[0, 6].imshow(D["fd"], **kw)
+        ax[0, 6].set_title(r"truth by finite difference in $t$ (check)", fontsize=10)
+        ax[0, 6].set_xlabel(r"$z$ [pc]")
+        # --- one row per fit
+        for i, dm in enumerate(D["models"]):
+            r = i + r0
+            a = ax[r, 4]
+            a.plot(D["zphi"], D["phi_true"], "k--", lw=1.6, label="true")
+            a.plot(D["zphi"], dm["phi"], color="C3", lw=1.6, label="fit")
+            a.set_xlabel(r"$z$ [pc]"); a.set_ylabel(r"$\Phi$ [(km/s)$^2$]")
+            a2 = a.twinx()
+            a2.plot(D["zphi"], dm["phi"] - D["phi_true"], color="C0", lw=1.2, ls=":")
+            a2.set_ylabel(r"$\Phi_{\rm fit}-\Phi_{\rm true}$", color="C0", fontsize=8)
+            a2.tick_params(axis="y", colors="C0", labelsize=7)
+            a.set_title(r"$\Phi(z)$, $h_{\rm fit}=%.0f$ pc" % dm["h"], fontsize=10)
+            if i == 0:
+                a.legend(fontsize=7, loc="upper center")
+            im = ax[r, 5].imshow(dm["dfdt"], **kw)
+            ax[r, 5].set_title(r"fitted $\partial f/\partial t$ (own $f$, own $\Phi$)"
+                               f"\n$f(t_{{obs}})$ off by {100*dm['f_rel']:.1f}%", fontsize=9)
+            ax[r, 5].set_xlabel(r"$z$ [pc]"); ax[r, 5].set_ylabel(r"$w$ [km/s]")
+            ax[r, 6].imshow(dm["err"], **kw)
+            ax[r, 6].set_title(r"error: fit $-$ true $\partial f/\partial t$:"
+                               f" {100*dm['rel']:.0f}%\n(potential part {100*dm['rel_phi']:.0f}%,"
+                               f" $f$ part {100*dm['rel_f']:.0f}%)", fontsize=9)
+            ax[r, 6].set_xlabel(r"$z$ [pc]")
     fig.suptitle(title or "True vs fitted $f_0$ marginals per fit — "
-                 rf'$t=0$ and evolved to $t=400$ Myr (truth $h={res["h_true"]:.0f}$ pc)',
+                 rf'$t=0$ and evolved to $t=400$ Myr (truth $h={res["h_true"]:.0f}$ pc)'
+                 + (r"; potential and Boltzmann $\partial f/\partial t$" if show_dt else ""),
                  fontsize=13, y=1.0)
     fig.tight_layout()
     return fig
+
+
+def _coarse_note(D):
+    """One-line description of the coarse-graining scale of a dfdt_maps result
+    ('' if the derivatives are pointwise)."""
+    if D.get("smooth") is None:
+        return ""
+    lz, lw = D["ell_med"]
+    return (f"coarse-grained: Gaussian kernel = {D['smooth']:g} x local inter-star spacing "
+            f"(median star: {D['smooth']*lz:.1f} pc x {D['smooth']*lw:.2f} km/s; "
+            f"{D['ell_range'][1]/D['ell_range'][0]:.0f}x range over the window)")
+
+
+def plot_fit_by_fit(res, zlim=None, wlim=None, smooth=None):
+    """The content of `plot_all_models_distributions` (with the potential and
+    Boltzmann df/dt columns), but ONE large figure per fit, drawn in sequence.
+
+    Figure 0: the equation and its finite-difference check on the truth.
+    Then per fit, 2 x 4 panels:
+      top    -- z, w marginals at t=0 and at t=400 Myr (true dashed, fit red);
+      bottom -- Phi(z) at h_fit vs true (+ difference), TRUE df/dt, the fit's
+                df/dt (own f, own Phi), and fit - true split into the potential
+                part and the f part.  Same colour scale in every df/dt panel.
+    df/dt|_partial = -w df/dz + Phi'(z) df/dw  (collisionless Boltzmann).
+    Requires a basin-hop result (experiments/hop_hdm.py).  Returns the figures.
+    `smooth` = coarse-graining scale in units of the local inter-star spacing
+    (None = pointwise derivatives; see hop_hdm.dfdt_maps)."""
+    import matplotlib.pyplot as plt
+    from experiments import hop_hdm as _H
+    z, w = res["z_data"], res["w_data"]
+    if zlim is None:
+        zc = np.percentile(np.abs(z - np.median(z)), 97.0); zlim = (-zc, zc)
+    if wlim is None:
+        wc = np.percentile(np.abs(w - np.median(w)), 97.0)
+        wlim = (np.median(w) - wc, np.median(w) + wc)
+    D = _H.dfdt_maps(res, zlim, wlim, smooth=smooth)
+    cg = _coarse_note(D)
+    ext = [D["zg"][0], D["zg"][-1], D["wg"][0], D["wg"][-1]]
+    vmax = float(np.abs(D["true"]).max())
+    kw = dict(origin="lower", extent=ext, aspect="auto", cmap="RdBu_r",
+              vmin=-vmax, vmax=vmax)
+    cbl = r"$\partial f/\partial t$  [Myr$^{-1}$ pc$^{-1}$ (km/s)$^{-1}$]"
+    figs = []
+
+    # ---- figure 0: the equation + its check on the truth
+    fig, ax = plt.subplots(1, 3, figsize=(20, 6), layout="constrained",
+                           gridspec_kw=dict(width_ratios=[1.1, 1, 1]))
+    ax[0].axis("off")
+    ax[0].text(0.0, 0.5,
+               "Collisionless Boltzmann  ($\\dot z=w,\\ \\dot w=-\\partial_z\\Phi$):\n\n"
+               r"$\dfrac{\partial f}{\partial t} = -\,w\,\dfrac{\partial f}{\partial z}"
+               r" + \dfrac{\partial \Phi}{\partial z}\,\dfrac{\partial f}{\partial w}$"
+               "\n\nfinite-difference check on the truth:\n"
+               r"$[f(t{+}1)-f(t{-}1)]\,/\,2$ Myr  vs  the equation"
+               f"\n   rel. error  {100*D['fd_rel']:.1f}%"
+               f"\n   (sign-flipped form: {100*D['fd_rel_flip']:.0f}%)"
+               + (f"\n\n{cg}" if cg else ""),
+               fontsize=14, va="center", transform=ax[0].transAxes)
+    im = ax[1].imshow(D["true"], **kw)
+    ax[1].set_title(r"TRUE $\partial f/\partial t$ at " + t_lab(res) + " (Boltzmann)")
+    ax[2].imshow(D["fd"], **kw)
+    ax[2].set_title(r"TRUE $\partial f/\partial t$ by finite difference in $t$")
+    for a in ax[1:]:
+        a.set_xlabel(r"$z$ [pc]"); a.set_ylabel(r"$w$ [km/s]")
+    fig.colorbar(im, ax=ax[1:], label=cbl, shrink=0.9)
+    fig.suptitle(rf"Boltzmann $\partial f/\partial t$ — truth ($h={res['h_true']:.0f}$ pc)",
+                 fontsize=14)
+    figs.append(fig)
+    plt.show()
+
+    # ---- one figure per fit
+    mcols = [("zg0", "true_z0", "fit_z0", "z0_data", r"$z_0$ [pc]", r"$z$ marginal, $t=0$"),
+             ("wg0", "true_w0", "fit_w0", "w0_data", r"$w_0$ [km/s]", r"$w$ marginal, $t=0$"),
+             ("zgt", "true_zt", "fit_zt", "z_data",  r"$z$ [pc]",    r"$z$ marginal, " + t_lab(res)),
+             ("wgt", "true_wt", "fit_wt", "w_data",  r"$w$ [km/s]",  r"$w$ marginal, " + t_lab(res))]
+    for m, dm in zip(res["models"], D["models"]):
+        fig, ax = plt.subplots(2, 4, figsize=(22, 11), layout="constrained")
+        fig.get_layout_engine().set(w_pad=0.08, wspace=0.06)
+        for j, (gk, tk, fk, dk, xl, ttl) in enumerate(mcols):
+            a = ax[0, j]
+            a.hist(res[dk], bins=60, density=True, color="0.75", alpha=0.6, label="data")
+            a.plot(res[gk], res[tk], "k--", lw=2.0, label="true $f_0$")
+            a.plot(res[gk], m[fk], color="C3", lw=2.0, label="fitted $f_0$")
+            a.set_xlabel(xl); a.set_title(ttl); a.set_ylabel("density")
+        ax[0, 0].legend(fontsize=10)
+        a = ax[1, 0]
+        # fit drawn first (behind), truth dashed on top of it
+        cosh = res.get("dm") == "cosh"           # rho_dm is a fitted parameter too
+        a.plot(D["zphi"], dm["phi"], color="C3", lw=3.0, alpha=0.6, zorder=1,
+               label=f"fit ($h={dm['h']:.0f}$" + (f", $\\rho={dm['rho']:.4f}$" if cosh else "") + ")")
+        a.plot(D["zphi"], D["phi_true"], "k--", lw=1.6, zorder=2,
+               label=f"true ($h={res['h_true']:.0f}$"
+                     + (f", $\\rho={res['rho_true']:.4f}$" if cosh else "") + ")")
+        a.set_xlabel(r"$z$ [pc]"); a.set_ylabel(r"$\Phi$ [(km/s)$^2$]")
+        a2 = a.twinx()
+        a2.plot(D["zphi"], dm["phi"] - D["phi_true"], color="C0", lw=1.5, ls=":",
+                label=r"$\Phi_{\rm fit}-\Phi_{\rm true}$ (right axis)")
+        a2.set_ylabel(r"$\Phi_{\rm fit}-\Phi_{\rm true}$ [(km/s)$^2$] (dotted)", color="C0")
+        a2.tick_params(axis="y", colors="C0")
+        h1, l1 = a.get_legend_handles_labels()
+        h2, l2 = a2.get_legend_handles_labels()
+        a2.legend(h1 + h2, l1 + l2, fontsize=10, loc="upper center")
+        phi_rel = (np.linalg.norm(dm["phi"] - D["phi_true"])
+                   / np.linalg.norm(D["phi_true"]))
+        a.set_title(r"potential $\Phi(z)$:  fitted $-$ true  " f"{100*phi_rel:.1f}%")
+        im = ax[1, 1].imshow(D["true"], **kw)
+        ax[1, 1].set_title(r"TRUE $\partial f/\partial t$")
+        ax[1, 2].imshow(dm["dfdt"], **kw)
+        ax[1, 2].set_title(r"FITTED $\partial f/\partial t$ (own $f$, own $\Phi$)")
+        ax[1, 3].imshow(dm["err"], **kw)
+        ax[1, 3].set_title(r"fitted $-$ true:  " f"{100*dm['rel']:.0f}% "
+                           f"(potential {100*dm['rel_phi']:.0f}%, $f$ {100*dm['rel_f']:.0f}%)")
+        for a in ax[1, 1:]:
+            a.set_xlabel(r"$z$ [pc]"); a.set_ylabel(r"$w$ [km/s]")
+        fig.colorbar(im, ax=ax[1, 1:], label=cbl, shrink=0.9, pad=0.01)
+        sig, edge = _H.h_sigma(res, m)
+        hs = (f"{m['h']:.1f}" if sig is None else
+              f"{m['h']:.1f}\\pm{sig:.1f}" + ("^{\\dagger}" if edge else ""))
+        # the two error percentages, written out as formulas (L2 over the 2-D window)
+        nrm = r"\Vert\,\cdot\,\Vert_2"
+        eqs = (r"$\epsilon_\Phi=\dfrac{\Vert \Phi_{\rm fit}-\Phi_{\rm true}\Vert_2}"
+               r"{\Vert \Phi_{\rm true}\Vert_2}=" f"{100*phi_rel:.1f}" r"\%$"
+               "          "
+               r"$\epsilon_f=\dfrac{\Vert f_{\rm fit}-f_{\rm true}\Vert_2}"
+               r"{\Vert f_{\rm true}\Vert_2}=" f"{100*dm['f_rel']:.1f}" r"\%$"
+               "          "
+               r"$\epsilon_{\partial_t f}=\dfrac{\Vert \dot f_{\rm fit}-\dot f_{\rm true}\Vert_2}"
+               r"{\Vert \dot f_{\rm true}\Vert_2}=" f"{100*dm['rel']:.0f}" r"\%$"
+               f"   (potential part {100*dm['rel_phi']:.0f}%, $f$ part {100*dm['rel_f']:.0f}%)")
+        defs = (r"$\dot f\equiv\partial f/\partial t=-w\,\partial_z f+\Phi'(z)\,\partial_w f$,"
+                r"   $f(z,w)=f_0(B_h(z,w))$ at " + t_lab(res) + ",   "
+                f"${nrm}$ = root-sum-square over the {len(D['zg'])}"
+                r"$\times$" f"{len(D['wg'])} $(z,w)$ grid below"
+                f" (for $\\Phi$: the {len(D['zphi'])} $z$ points of the left panel)\n"
+                r"potential part $=(\Phi'_{\rm fit}-\Phi'_{\rm true})\,\partial_w f_{\rm fit}$"
+                r",   $f$ part = $\dot f$ of $f_{\rm fit}$ in $\Phi_{\rm true}$ $-$ $\dot f_{\rm true}$"
+                + (f"\n{cg}" if cg else ""))
+        pp = _H.param_pulls(res, m)
+        nos = "no $\\sigma$"
+        sg = lambda v: nos if v is None else f"{v:+.1f}" + r"$\sigma$"
+        dh = sg(pp["pull_h"])
+        rs = ""
+        if cosh:
+            rv = (f"{m['rho']:.5f}" if pp["sig_rho"] is None
+                  else f"{m['rho']:.5f}" + r"\pm" + f"{pp['sig_rho']:.5f}")
+            rs = (r",   $\rho_{\rm dm}=" + rv + f"$ (truth {res['rho_true']:g}: "
+                  + sg(pp["pull_rho"]) + ")")
+            if pp["nsig"] is not None:
+                rs += r",   $(h,\rho)$ jointly " + f"{pp['nsig']:.1f}" + r"$\sigma$"
+        fig.suptitle(f"{m['kind']} {m['label']}:   $h_{{\\rm fit}}={hs}$ pc "
+                     f"(truth {res['h_true']:.0f}: {dh}){rs}\n" + eqs + "\n" + defs,
+                     fontsize=19, fontweight="bold", linespacing=1.9)
+        figs.append(fig)
+        plt.show()
+    return figs
+
+
+def plot_gradients_by_fit(res, zlim=None, wlim=None, smooth=None, pct=True, fig_name=None):
+    """Why f can be right while df/dt is wrong: df/dt is built from the
+    GRADIENTS of f, not its values.
+
+    Figure 0 (truth): the two Boltzmann terms -w df/dz and Phi' df/dw and their
+    sum df/dt -- each term is larger than the sum (the equilibrium part of f
+    cancels between them), so df/dt is a small difference of large terms.
+    Then per fit, 2 x 3: rows = df/dz, df/dw; columns = TRUE, FITTED,
+    fitted - true, all at t=400 Myr on the same grid as plot_fit_by_fit and on
+    the TRUE gradient's colour scale (a fit steeper than that saturates).
+    Header: % error of the VALUES of f vs % error of its slopes, and the
+    steepest fitted slope / steepest true slope (pct=False: the slope ratio
+    only; fig_name = a prefix for every title).  Returns the figures."""
+    import matplotlib.pyplot as plt
+    from experiments import hop_hdm as _H
+    z, w = res["z_data"], res["w_data"]
+    if zlim is None:
+        zc = np.percentile(np.abs(z - np.median(z)), 97.0); zlim = (-zc, zc)
+    if wlim is None:
+        wc = np.percentile(np.abs(w - np.median(w)), 97.0)
+        wlim = (np.median(w) - wc, np.median(w) + wc)
+    D = _H.dfdt_maps(res, zlim, wlim, smooth=smooth)
+    cg = _coarse_note(D)
+    ext = [D["zg"][0], D["zg"][-1], D["wg"][0], D["wg"][-1]]
+    base = dict(origin="lower", extent=ext, aspect="auto", cmap="RdBu_r")
+    nrm = np.linalg.norm
+    figs = []
+
+    # ---- figure 0: the two terms of the equation on the truth
+    vt = float(max(np.abs(D["term_z"]).max(), np.abs(D["term_w"]).max()))
+    fig, ax = plt.subplots(1, 3, figsize=(20, 6), layout="constrained")
+    for a, arr, ttl in ((ax[0], D["term_z"], r"$-w\,\partial f/\partial z$"),
+                        (ax[1], D["term_w"], r"$\Phi'(z)\,\partial f/\partial w$"),
+                        (ax[2], D["term_z"] + D["term_w"],
+                         r"sum $=\partial f/\partial t$")):
+        im = a.imshow(arr, vmin=-vt, vmax=vt, **base)
+        a.set_title(ttl + f"     $\\Vert\\cdot\\Vert_2$ = {nrm(arr):.2e}", fontsize=13)
+        a.set_xlabel(r"$z$ [pc]"); a.set_ylabel(r"$w$ [km/s]")
+    fig.colorbar(im, ax=ax, label=r"[Myr$^{-1}$ pc$^{-1}$ (km/s)$^{-1}$]", shrink=0.9)
+    ratio = nrm(D["term_z"]) / nrm(D["term_z"] + D["term_w"])
+    fig.suptitle((f"{fig_name} — " if fig_name else "")
+                 + "TRUTH: the two Boltzmann terms nearly cancel — each is "
+                 f"{ratio:.1f}× the size of their sum $\\partial f/\\partial t$,\n"
+                 "so a gradient error is measured against a SMALL difference of large terms",
+                 fontsize=15, fontweight="bold")
+    figs.append(fig)
+    plt.show()
+
+    # ---- one figure per fit
+    vz = float(np.abs(D["fz_true"]).max()); vw = float(np.abs(D["fw_true"]).max())
+    for m, dm in zip(res["models"], D["models"]):
+        fig, ax = plt.subplots(2, 3, figsize=(20, 11), layout="constrained")
+        for i, (key, tkey, v, lab, rel) in enumerate((
+                ("fz", "fz_true", vz, r"\partial f/\partial z", dm["fz_rel"]),
+                ("fw", "fw_true", vw, r"\partial f/\partial w", dm["fw_rel"]))):
+            kw = dict(vmin=-v, vmax=v, **base)
+            im = ax[i, 0].imshow(D[tkey], **kw)
+            ax[i, 0].set_title(f"TRUE ${lab}$", fontsize=13)
+            ax[i, 1].imshow(dm[key], **kw)
+            ax[i, 1].set_title(f"FITTED ${lab}$  (max |fit| / max |true| = "
+                               f"{np.abs(dm[key]).max() / v:.1f})", fontsize=13)
+            ax[i, 2].imshow(dm[key] - D[tkey], **kw)
+            ax[i, 2].set_title("fitted $-$ true" + (f":  {100 * rel:.1f}%" if pct else ""), fontsize=13)
+            unit = "pc" if key == "fz" else "km/s"
+            fig.colorbar(im, ax=ax[i, :], shrink=0.9, pad=0.01,
+                         label=f"${lab}$  [per {unit} per pc (km/s)]")
+        for a in ax.ravel():
+            a.set_xlabel(r"$z$ [pc]"); a.set_ylabel(r"$w$ [km/s]")
+        dh = 100 * (m["h"] - res["h_true"]) / res["h_true"]
+        if not pct:
+            fig.suptitle((f"{fig_name} — " if fig_name else "")
+                         + f"{m['label']}:  $\\partial f/\\partial z$ and $\\partial f/\\partial w$ at "
+                         f"{t_lab(res)}, fit vs truth\nsteepest fitted slope / steepest true slope = "
+                         f"{dm['slope_ratio']:.1f}   (colour scale = the TRUE gradient's; steeper "
+                         "fitted values saturate)" + (f"\n{cg}" if cg else ""),
+                         fontsize=17, fontweight="bold", linespacing=1.8)
+            figs.append(fig)
+            plt.show()
+            continue
+        fig.suptitle(
+            f"{m['kind']} {m['label']}:   $h_{{\\rm fit}}={m['h']:.1f}$ pc ({dh:+.1f}%)\n"
+            r"VALUES  $\epsilon_f=\Vert f_{\rm fit}-f_{\rm true}\Vert_2/\Vert f_{\rm true}\Vert_2="
+            f"{100 * dm['f_rel']:.1f}" r"\%$"
+            r"     SLOPES  $\epsilon_{\partial_z f}=" f"{100 * dm['fz_rel']:.1f}" r"\%$,"
+            r"  $\epsilon_{\partial_w f}=" f"{100 * dm['fw_rel']:.1f}" r"\%$"
+            f"     steepest slope fit/true = {dm['slope_ratio']:.1f}\n"
+            r"$\Rightarrow\ \epsilon_{\partial_t f}=" f"{100 * dm['rel']:.0f}" r"\%$"
+            "   (colour scale = the TRUE gradient's; steeper fitted values saturate)"
+            + (f"\n{cg}" if cg else ""),
+            fontsize=17, fontweight="bold", linespacing=1.8)
+        figs.append(fig)
+        plt.show()
+    return figs
+
+
+def fit_error_table(res, zlim=None, wlim=None, smooth=None):
+    """One row per fit: the fitted potential parameters and their offsets from
+    the truth IN SIGMAS (hop_hdm.param_pulls: per parameter, and jointly for the
+    correlated (h, rho) of the cosh model), then the % errors of the potential,
+    of f(t_obs) and of df/dt (the same L2 numbers as the headers of
+    `plot_fit_by_fit`)."""
+    import pandas as pd
+    from experiments import hop_hdm as _H
+    z, w = res["z_data"], res["w_data"]
+    if zlim is None:
+        zc = np.percentile(np.abs(z - np.median(z)), 97.0); zlim = (-zc, zc)
+    if wlim is None:
+        wc = np.percentile(np.abs(w - np.median(w)), 97.0)
+        wlim = (np.median(w) - wc, np.median(w) + wc)
+    D = _H.dfdt_maps(res, zlim, wlim, smooth=smooth)
+    rows = []
+    for m, dm in zip(res["models"], D["models"]):
+        pp = _H.param_pulls(res, m)
+        rnd = lambda v, k: None if v is None else round(v, k)
+        phi_rel = np.linalg.norm(dm["phi"] - D["phi_true"]) / np.linalg.norm(D["phi_true"])
+        rows.append({"fit": f"{m['kind']} {m['label']}", "#params": m["n"],
+                     "h_fit [pc]": round(m["h"], 1),
+                     "sigma_h [pc]": rnd(pp["sig_h"], 1),
+                     "(h - truth) / sigma_h": rnd(pp["pull_h"], 1),
+                     **({"rho_fit": round(m["rho"], 5),
+                         "sigma_rho": rnd(pp["sig_rho"], 5),
+                         "(rho - truth) / sigma_rho": rnd(pp["pull_rho"], 1),
+                         "corr(h, rho)": rnd(pp["corr"], 2),
+                         "(h, rho) jointly [sigma]": rnd(pp["nsig"], 1)}
+                        if res.get("dm") == "cosh" else {}),
+                     "Phi off [%]": round(100 * phi_rel, 1),
+                     "f(t_obs) off [%]": round(100 * dm["f_rel"], 1),
+                     "df/dz off [%]": round(100 * dm["fz_rel"], 1),
+                     "df/dw off [%]": round(100 * dm["fw_rel"], 1),
+                     "df/dt off [%]": round(100 * dm["rel"]),
+                     "  potential part [%]": round(100 * dm["rel_phi"]),
+                     "  f part [%]": round(100 * dm["rel_f"])})
+    return pd.DataFrame(rows).set_index("fit")
 
 
 def fit_spiral_residual(z, w, true_pdf_z, true_pdf_w, kind="NVP", size=1,
@@ -1172,9 +1542,19 @@ def _refit_once(flow, zb, wb, lr, epochs=1200):
 def fitted_h_summary(res):
     """Text table of the fitted h_dm for every model: profile minimum with a
     1-sigma error bar from the Delta-NLL = 0.5 profile half-width (Wilks)."""
-    hg = res["hgrid"]
-
-    def row(label, d):
+    def row(label, d, hg=res["hgrid"], c=None):
+        if c is not None and "sig" in c:          # basin-hop result: own grid
+            note = "  (profile edge < 0.5 nat: sigma lower bound)" if c["edge"] else ""
+            if not c.get("converged", True):
+                note += "  NOT RECONCILED"
+            if c.get("sig_method", "profile") != "profile":
+                note += f"  (sigma from {c['sig_method']})"
+            starts = ("; raw starts -> " + ", ".join(f"{b:.0f}" for _, b in c["corr"])
+                      if c.get("corr") else "")
+            pull = (c["h_joint"] - res["h_true"]) / c["sig"] if c["sig"] else float("nan")
+            return (f"     {label:<8}: h_dm = {c['h_joint']:5.1f} +/- {c['sig']:4.1f} pc"
+                    f"  = {pull:+6.1f} sigma from the truth"
+                    f"   (profile min {c['h_best']:5.1f}{starts}){note}")
         hm = hg[int(d.argmin())]
         lo, hi = cross(hg, d, 0.5, -1), cross(hg, d, 0.5, +1)
         sig = 0.5 * (hi - lo)
@@ -1190,6 +1570,7 @@ def fitted_h_summary(res):
             note = ""
         return f"     {label:<8}: h_dm = {hm:3.0f} +/- {sig:2.0f} pc   (well {d.max():5.0f} nats){note}"
 
+    hg = res["hgrid"]
     lines = [f"Fitted h_dm = profile minimum +/- 1sigma (Delta NLL = 0.5)   "
              f"[truth = {res['h_true']:.0f} pc, grid {hg[0]:.0f}-{hg[-1]:.0f} pc]"]
     if res["analytic"] is not None:
@@ -1197,7 +1578,7 @@ def fitted_h_summary(res):
     for name in res["kinds"]:
         lines.append(f"  {name}:")
         for c in res["kinds"][name]:
-            lines.append(row(c["label"], c["dnll"]))
+            lines.append(row(c["label"], c["dnll"], c.get("hg", hg), c))
     return "\n".join(lines)
 
 
@@ -1210,16 +1591,19 @@ def _draw_profile_axes(res, axmap):
         curves = kinds[name]
         cols = plt.cm.viridis(np.linspace(0.0, 0.82, len(curves)))
         for cdat, col in zip(curves, cols):
-            a.plot(hg, cdat["dnll"], "-", color=col, lw=1.8,
-                   label=f'{cdat["n"]}p (min {hg[cdat["dnll"].argmin()]:.0f})')
-            a.plot(hg[cdat["dnll"].argmin()], 0.0, "o", color=col, ms=6, zorder=5)
+            hc = cdat.get("hg", hg)
+            a.plot(hc, cdat["dnll"], "-", color=col, lw=1.8,
+                   label=f'{cdat.get("label", str(cdat["n"]) + "p")} '
+                         f'(min {hc[cdat["dnll"].argmin()]:.0f})')
+            a.plot(hc[cdat["dnll"].argmin()], 0.0, "o", color=col, ms=6, zorder=5)
         if res["analytic"] is not None:
             a.plot(hg, res["analytic"], "k--", lw=2.0,
                    label=f'analytic linear 4p (min {hg[res["analytic"].argmin()]:.0f})')
             a.plot(hg[res["analytic"].argmin()], 0.0, "k*", ms=13, zorder=6)
         a.axhline(0.5, color="0.4", ls=":", label=r"$\Delta$NLL=0.5")
         a.axvline(res["h_true"], color="k", ls="-", lw=0.8)
-        a.set_ylim(0, 12 if res["analytic"] is not None else 80)
+        walked = all("sig" in c for c in curves)    # profile walked to ~4.5 nats
+        a.set_ylim(0, 12 if (res["analytic"] is not None or walked) else 80)
         a.set_xlabel(r"$h_{\rm dm}$ [pc]")
         a.set_ylabel(r"profile $\Delta$NLL [nats]")
         a.set_title(f"profile likelihood — {name} kind")
@@ -1230,7 +1614,7 @@ def _draw_init_map(res, axm):
     """Draw the init-guess -> fitted-h map (does the fit follow its start?)."""
     import matplotlib.pyplot as plt
     kinds = res["kinds"]
-    for name, ls in [(list(kinds)[0], "-"), (list(kinds)[1], "--")]:
+    for name, ls in zip(kinds, ["-", "--"]):
         curves = kinds[name]
         cols = plt.cm.viridis(np.linspace(0.0, 0.82, len(curves)))
         for cdat, col in zip(curves, cols):
@@ -1244,14 +1628,29 @@ def _draw_init_map(res, axm):
     axm.axhline(res["h_true"], color="k", ls="--", label=f'truth {res["h_true"]:.0f}')
     axm.set_xlabel("initial guess $h_{\\rm init}$ [pc]")
     axm.set_ylabel("fitted $h_{\\rm dm}$ [pc]")
-    axm.set_title("init-guess vs fitted h  (solid=%s, dashed=%s)" % tuple(kinds))
+    axm.set_title("init-guess vs fitted h  (" + ", ".join(
+        f"{ls}={n}" for n, ls in zip(kinds, ["solid", "dashed"])) + ")")
     axm.legend(fontsize=8)
 
 
 def _draw_well_depth(res, axd):
     """Draw profile well depth vs #parameters (deeper well = tighter h)."""
     kinds = res["kinds"]
-    for name, mk in [(list(kinds)[0], "o-"), (list(kinds)[1], "s--")]:
+    if all("sig" in c for v in kinds.values() for c in v):
+        # basin-hop result: the profile is only walked to ~4.5 nats, so "well
+        # depth" is not defined -- show the 1-sigma width and the bias instead
+        for name, mk in zip(kinds, ["o-", "s--"]):
+            ns = [c["n"] for c in kinds[name]]
+            axd.errorbar(ns, [c.get("h_joint", c["h_best"]) for c in kinds[name]],
+                         yerr=[c["sig"] for c in kinds[name]], fmt=mk, capsize=4,
+                         label=name + r" (profile min $\pm1\sigma$)")
+        axd.axhline(res["h_true"], color="k", ls="--", label="truth")
+        axd.set_xscale("log", base=2)
+        axd.set_xlabel("bijection parameters"); axd.set_ylabel(r"$h_{\rm dm}$ [pc]")
+        axd.set_title(r"fitted $h_{\rm dm}$ vs #parameters")
+        axd.legend(fontsize=8)
+        return
+    for name, mk in zip(kinds, ["o-", "s--"]):
         ns = [c["n"] for c in kinds[name]]
         depth = [float(c["dnll"].max()) for c in kinds[name]]
         axd.plot(ns, depth, mk, label=name)
@@ -1810,8 +2209,8 @@ def _joint_local(zt, wt, h, dt, flow, bounds, dt_step=DT_STEP, max_iter=80,
     params = [u, nst] + list(flow.parameters())
 
     def new_lbfgs():
-        return torch.optim.LBFGS(params, max_iter=1, history_size=30,
-                                 line_search_fn="strong_wolfe")
+        return torch.optim.LBFGS(params, max_iter=1, max_eval=30, history_size=30,      # max_eval: torch >= 2.11 caps the
+                                 line_search_fn="strong_wolfe")              # line search by it (satellite_nn.lbfgs)
     lb = new_lbfgs()
 
     def closure():
@@ -2969,7 +3368,8 @@ def plot_hdt_hop_paths(hop, title=None, zoom=None, n_paths=3, prof=None,
     txt_halo = [pe.Stroke(linewidth=2.4, foreground="k"), pe.Normal()]
     dark = [pe.Stroke(linewidth=3.4, foreground="k", alpha=0.55), pe.Normal()]
     # colours chosen to stand off the viridis background (no greens/blues)
-    pal = ["#ff2a2a", "#ff9f1c", "#ff5ec8", "#ffffff", "#c77dff"]
+    pal = ["#ff2a2a", "#ff9f1c", "#ff5ec8", "#ffffff", "#c77dff", "#ffd60a",
+           "#ffe5b4", "#f4a6ff"]
     cols = [pal[i % len(pal)] for i in range(len(chosen))]
     split_ok = all(runs[k].get("hops") for k in chosen)
 
@@ -3029,7 +3429,9 @@ def plot_hdt_hop_paths(hop, title=None, zoom=None, n_paths=3, prof=None,
         ax.plot([], [], "^", color="0.55", mec="k", ms=9,
                 label="where the jump landed")
         ax.plot([], [], "-", color="0.55", lw=2.2,
-                label="MINIMISATION — the Nelder-Mead walk downhill")
+                label="MINIMISATION — the joint L-BFGS walk downhill"
+                if hop.get("local") == "joint" else
+                "MINIMISATION — the Nelder-Mead walk downhill")
         if show_rejected:
             ax.plot([], [], "-", color="0.78", lw=1.0,
                     label="rejected hop (no improvement)")
