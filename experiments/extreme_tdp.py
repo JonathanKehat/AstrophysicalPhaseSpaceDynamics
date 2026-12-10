@@ -44,6 +44,8 @@ from experiments.common import DT_STEP              # noqa: E402
 P0 = 1000.0
 A_INIT, H_INIT, KAPPA = 0.6 * S.A_TRUE, 1.4 * S.H_TRUE, 0.65
 T_SHOW = np.arange(0.0, S.T_OBS + 1.0, 100.0)
+PREFIX = "DIAG_task4"           # results/<PREFIX>_<case>...; experiments.free_nn_potential writes under its own
+START_TARGET = None             # the potential on ZGRID the network is pre-fitted to; None = the offset static one (build)
 CONFIG = {"local": dict(N=4000, seeds=(7,), sizes=(2, 8), cap=250),
           "full": dict(N=20000, seeds=(122, 3, 7), sizes=(2, 8, 24), cap=1500)}
 
@@ -156,7 +158,7 @@ def build(case, H):
     m = ExtremeFit(S.TRUE_F0, frac, 0 if case == "S" else H)
     resid = None
     if m.nn is not None:
-        resid = m.nn.prefit(KAPPA * (1.0 - frac) * S.phi_static(S.ZGRID, A_INIT, H_INIT))
+        resid = m.nn.prefit(KAPPA * (1.0 - frac) * S.phi_static(S.ZGRID, A_INIT, H_INIT) if START_TARGET is None else START_TARGET)
     return m, resid
 
 
@@ -175,7 +177,7 @@ def one(case, H, z, w, Sg, cap, key, st, yard=None):
     m.set_errors(Sg)
     idx = PM.z_nodes(PM.z_range(z))
     t_all = np.linspace(0.0, S.T_OBS, 81)
-    path = f"results/DIAG_task4_{S.CASE}_{key.replace('|', '_')}"
+    path = f"results/{PREFIX}_{S.CASE}_{key.replace('|', '_')}"
     with torch.no_grad():
         DC.reset_f0(m, *m.cloud(zt, wt), len(zt))
     P_init, K_init = m.phi_total()

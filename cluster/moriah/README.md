@@ -121,3 +121,21 @@ SNN_CASE=shifted /usr/bin/python3 -m experiments.diag_task1 merge
 for c in shifted w10_20; do SNN_CASE=$c /usr/bin/python3 -m experiments.diag_task2 sigmas; done
 /usr/bin/python3 -m experiments.diag_make_notebooks
 ```
+
+## 8. The free network potential from a harmonic start (2026-12-10)
+
+Indices 45–68 (`experiments/free_nn_potential.py`): the whole potential as a free network of (z, t) with 32, 96, 152
+and 1000 weights, pre-fitted to the harmonic potential ½(σ_w/σ_z)² z² of the observed stars instead of a copy of the
+true form. 24 jobs = 4 sizes × 2 mocks × 3 data sets, ordered by size (45–50: 32 weights, 51–56: 96, 57–62: 152,
+63–68: 1000). Each stops at 4000 likelihood evaluations (`DIAG_FREE_CAP`) or at convergence; at about 1.5 s per
+evaluation on an L4 that is at most 1.7 h per job, 41 GPU-hours in total, about 5 h of wall time with 8 at a time.
+
+```bash
+cd /sci/labs/orenslone/$USER/phasespace_diag
+git pull --ff-only                                              # never while jobs are pending or running
+INDICES=47 DEVICE=cuda TIME=03:00:00 bash cluster/moriah/submit.sh          # pilot: one 32-weight fit
+DRY_RUN=1 INDICES=45-68 DEVICE=cuda TIME=03:00:00 bash cluster/moriah/submit.sh
+INDICES=45-68 DEVICE=cuda TIME=03:00:00 MAX_PARALLEL=8 bash cluster/moriah/submit.sh
+```
+
+Results: `run_diag/results/DIAG_free_<mock>.part-s<seed>-H<units>.json` and `DIAG_free_<mock>_N20000_s<seed>_A_H<units>.npz|.pt`.

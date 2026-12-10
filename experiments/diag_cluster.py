@@ -41,6 +41,11 @@ def grid():
             g += [(f"task4_{c}_s{s}_{k}", c, "extreme_tdp", "run", "full",
                    dict(DIAG_SEEDS=str(s), DIAG_T4_CASES=k, DIAG_PART=f"s{s}-{k}")) for k in ("A", "B")]
     g += [(f"task5_{c}", c, "diag_task5", "run", "local", {}) for c in CASES]
+    # 2026-12-10: the free network potential from a harmonic start (experiments.free_nn_potential), smallest first
+    for H in (8, 24, 38, 250):
+        for c in CASES:
+            g += [(f"free_{c}_s{s}_w{4 * H}", c, "free_nn_potential", "run", "full",
+                   dict(DIAG_SEEDS=str(s), DIAG_FREE_H=str(H), DIAG_PART=f"s{s}-H{H}")) for s in SEEDS]
     return g
 
 
