@@ -831,10 +831,68 @@ def plot_fit(k, runs, sets, mt, fig_name, n_show=4000, main=None):
                      pad=0.01)
     head = [f"{fig_name}:  " + fit_formula(r)[0], *fit_formula(r)[1:], potential_formula(r),
             "shown: " + _which(runs, main, anchored),
-            f"{ds}:  " + ",   ".join(_rho_h_parts(r, res)) + "   (truth 0.01000, 250 pc)", _emd_text(e)]
+            f"{ds}:  " + ",   ".join(_rho_h_parts(r, res)) + "   (truth 0.01000, 250 pc)",
+            _emd_text(e), lnl_text(r)]
+    if not S.SAT_IN_DATA:                      # USER 2026-12-10: the potential panel's title is chi2_red and nothing else
+        ax["gc"].set_title(chi2_text(r, res, stars[0]), fontsize=11)
     fig.suptitle("\n".join(x for x in head if x), fontsize=16, fontweight="bold", linespacing=1.6)
     plt.show()
     return fig
+
+
+def potential_chi2(r, res, z_obs):
+    """The potential_metrics of fit `r` on the |z| range holding 95 % of the stars `z_obs` of its data set, with the
+    static true family of the same data set (res["1b"]) as the yardstick; the total potential at t_obs for a fit
+    with the NN, else the static one.  Returns (metrics without the _static / _total suffix, own sigma conditional?)."""
+    from experiments import potential_metrics as PM
+    y = res.get("1b")
+    cy = None if y is None else _cov(y)
+    m = PM.metrics(r, PM.z_range(z_obs), cov_yard=cy, yard=None if cy is None else (y["A"], y["h"]))
+    sfx = "_total" if r["pot"] == "nn" else "_static"
+    return {"z_max": m["z_max"], **{k[:-len(sfx)]: v for k, v in m.items() if k.endswith(sfx)}}, bool(S.potential_test(r).get("conditional"))
+
+
+def chi2_pars(r):
+    """The number of fitted parameters of the potential: rho_dm, h_dm (+ the NN's weights)."""
+    return 2 + (4 * r.get("n_hidden", 0) if r["pot"] == "nn" else 0)
+
+
+def chi2_both(r, res, z_obs):
+    """potential_metrics.chi2_red_both of fit `r`: the reduced chi2 of its potential per grid height and per star."""
+    from experiments import potential_metrics as PM
+    y = res.get("1b")
+    cy = None if y is None else _cov(y)
+    z, p2 = PM.node_pull2(r, PM.z_range(z_obs), cov_yard=cy, yard=None if cy is None else (y["A"], y["h"]))
+    return PM.chi2_red_both(z, p2, z_obs, chi2_pars(r))
+
+
+def chi2_text(r, res, z_obs):
+    """The title of plot_fit's dark-matter potential panel: the reduced chi2 of the fitted potential against the true
+    one counted per grid height and per measured star (chi2_both); nothing else (USER 2026-12-10)."""
+    from experiments import potential_metrics as PM
+    return PM.chi2_title(chi2_both(r, res, z_obs), chi2_pars(r))
+
+
+def chi2_table(runs, sets, keys):
+    """One row per fit and data set: chi2 and reduced chi2 of the fitted potential against the true one."""
+    import pandas as pd
+    rows = []
+    for k in keys:
+        for s, (res, _) in runs.items():
+            r = _rec(res, k)
+            if r is None:
+                continue
+            m, cond = potential_chi2(r, res, sets[s][3][0])
+            n, npar = m["n_nodes"], chi2_pars(r)
+            own = np.isfinite(m["chi2"])
+            bb = chi2_both(r, res, sets[s][3][0])
+            rows.append({"fit": label(r), "data set": s, "|z| range [pc]": f"{m['z_max']:.0f}", "N heights": n, "p parameters": npar,
+                         "χ² (own σ_Φ)": f"{m['chi2']:.0f}{'*' if cond else ''}" if own else "no σ",
+                         "χ²_red per height = χ²/(N−p)": f"{m['chi2'] / (n - npar):.2f}" if own else "",
+                         "χ² (true model's σ_Φ)": f"{m['chi2_yard']:.0f}", "χ²_red per height ": f"{m['chi2_yard'] / (n - npar):.2f}",
+                         "N stars": bb["n_star"], "χ²_red per star (σ_Φ as in the figure)": f"{bb['red_star']:.2f}",
+                         "Φ rel. RMS [%]": f"{100 * m['rel_rms']:.2f}", "K_z rel. RMS [%]": f"{100 * m['kz_rms']:.2f}"})
+    return pd.DataFrame(rows).set_index(["fit", "data set"])
 
 
 def _emd_vs_truth(e, kk, sep):
@@ -1120,6 +1178,16 @@ def joint_true_cov(r, res):
     if C is None:
         return float("nan")
     return S._H.chi2_to_sigma(float(d @ np.linalg.solve(C, d)), 2)
+
+
+def lnl_text(r):
+    """'ln L_fit = ..., ln L_truth = ..., Delta ln L = ...' of a fit record (mathtext, for the figure headers):
+    the truth = the true f0 in the true potential on the fit's own stars, nothing fitted, same likelihood code
+    (the record's nll_vs_truth; experiments/truth_lnl.py re-evaluates both)."""
+    if r.get("nll_vs_truth") is None:
+        return ""
+    return (rf"$\ln L_{{\rm fit}}={-r['nll']:.1f}$,   $\ln L_{{\rm truth}}={-(r['nll'] - r['nll_vs_truth']):.1f}$,   "
+            rf"$\Delta\ln L=\ln L_{{\rm fit}}-\ln L_{{\rm truth}}={-r['nll_vs_truth']:+.1f}$ nats")
 
 
 def short(r):

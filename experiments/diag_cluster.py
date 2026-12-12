@@ -46,6 +46,9 @@ def grid():
         for c in CASES:
             g += [(f"free_{c}_s{s}_w{4 * H}", c, "free_nn_potential", "run", "full",
                    dict(DIAG_SEEDS=str(s), DIAG_FREE_H=str(H), DIAG_PART=f"s{s}-H{H}")) for s in SEEDS]
+    # 2026-12-12: the static potential with a free Delta t (experiments.free_dt): the six fits of one mock and data set
+    for c in ("shifted", "w10_20", "iso"):
+        g += [(f"freedt_{c}_s{s}", c, "free_dt", "run", "full", dict(DIAG_SEEDS=str(s), DIAG_PART=f"s{s}")) for s in SEEDS]
     return g
 
 

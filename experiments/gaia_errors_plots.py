@@ -340,3 +340,89 @@ def plot_errors(out, fig_name, n_scatter=6000, n_arc=6, n_draw=400):
     fig.suptitle(fig_name, fontsize=14)
     plt.show()
     return fig
+
+
+# ---- the error-diagnosis results (results/DIAG_*, experiments/diag_plots.py) inside these notebooks -------------
+def diag(fn, *a, **k):
+    """Call a diag_plots function without letting its matplotlib style leak into the notebook's other figures."""
+    import matplotlib.pyplot as plt
+    with plt.rc_context():
+        out = fn(*a, **k)
+        plt.show()
+    return out
+
+
+def has_diag():
+    """Were the error-diagnosis cluster runs made for this notebook's mock?"""
+    from experiments import diag_plots as DP
+    return os.path.exists(os.path.join(DP.RES, "DIAG_task1_table.csv")) and len(DP.task1_load(S.CASE)) > 0
+
+
+def truth_vs_fit_table(runs, static):
+    """One row per fit and data set: -ln L of the fit and of the truth, static and with the NN.  "exact truth" = the
+    true f0 in the true potential (nothing fitted; from the fit records).  "true potential" = (rho_dm, h) held at the
+    truth with the fit's own f0 model re-optimised, the NN at zero (static) or re-optimised (with the NN): the
+    cluster runs of 2026-12-08, results/DIAG_task1_table.csv, where they exist."""
+    import pandas as pd
+    from experiments import diag_plots as DP
+    T = DP.task1_load(S.CASE).set_index(["seed", "DF"]) if has_diag() else None
+    rows = []
+    for k in have_keys(runs):
+        for s, (res, _) in runs.items():
+            st, nn = static[s][k], res[k]
+            row = {"fit": STP.label(st).replace(" + static potential", ""), "data set": s,
+                   "−lnL static fit": st["nll"], "−lnL fit with NN": nn["nll"],
+                   "exact truth − static fit": -st["nll_vs_truth"], "exact truth − fit with NN": -nn["nll_vs_truth"]}
+            if T is not None and (s, k[:-3]) in T.index:
+                t = T.loc[(s, k[:-3])]
+                row.update({"true potential − static fit": t.c_minus_b, "true potential (NN re-opt.) − fit with NN": t.d_minus_a})
+            rows.append(row)
+    return pd.DataFrame(rows).set_index(["fit", "data set"]).round(2)
+
+
+def plot_truth_vs_fit(runs, static, fig_name):
+    """The likelihood of the truth against each fit, one marker per data set.  Top row, from the fit records:
+    -ln L(exact truth: true f0 + true potential) - (-ln L(fit)), static fits and fits with the NN.  Bottom row (if the
+    cluster runs exist for this mock): the same with only the POTENTIAL at the truth and the fit's own f0 model
+    re-optimised there; the dashed lines are the likelihood-ratio levels of 1, 2, 3 sigma for 2 parameters."""
+    import matplotlib.pyplot as plt
+    from experiments import diag_plots as DP
+    T = truth_vs_fit_table(runs, static).reset_index()
+    fits = list(dict.fromkeys(T["fit"]))
+    rows = [("exact truth − static fit", "exact truth − fit with NN",
+             "truth = the true $f_0$ in the true potential (nothing fitted)")]
+    if "true potential − static fit" in T:
+        rows.append(("true potential − static fit", "true potential (NN re-opt.) − fit with NN",
+                     r"truth = the true $(\rho_{\rm dm}, h_{\rm dm})$, the fit's own $f_0$ model re-optimised there"))
+    cols = dict(zip(runs, (DP.C["blue"], DP.C["aqua"], DP.C["orange"], DP.C["violet"])))
+    with plt.rc_context():
+        DP._plt()
+        fig, axes = plt.subplots(len(rows), 2, figsize=(15, 4.6 * len(rows)), sharey="row", squeeze=False, layout="constrained")
+        for i, (cs, cn, what) in enumerate(rows):
+            for ax, col, title in zip(axes[i], (cs, cn), ("static potential", "with the time-dependent NN")):
+                ax.axhspan(-1e5, 0, color=DP.C["red"], alpha=0.07)
+                ax.axhline(0, color=DP.C["ink"], lw=0.8)
+                if i == 1:
+                    for lev, lab in zip(DP.LEV, ("1σ", "2σ", "3σ")):
+                        ax.axhline(lev, color=DP.C["muted"], lw=0.7, ls="--")
+                        ax.text(len(fits) - 0.52, lev, lab, fontsize=8, color=DP.C["muted"], va="bottom", ha="right")
+                for j, (s, c) in enumerate(cols.items()):
+                    d = T[T["data set"] == s].set_index("fit")
+                    x = [fits.index(f) + 0.18 * (j - (len(cols) - 1) / 2) for f in d.index]
+                    ax.plot(x, d[col], "o", color=c, ms=9, mec=DP.C["surface"], mew=1.2, label=f"data set {s}")
+                    for xx, v in zip(x, d[col]):
+                        ax.annotate(f"{v:+.1f}", (xx, v), textcoords="offset points", xytext=(0, 8), ha="center", fontsize=7.5, color=c)
+                ax.set_yscale("symlog", linthresh=6, linscale=1.6)
+                tk = [-1000, -100, -10, -3, 0, 3, 10, 100]
+                ax.set_yticks(tk); ax.set_yticklabels([str(t).replace("-", "−") for t in tk])
+                lo = min(-8.0, 2.5 * float(T[[cs, cn]].min().min())); hi = max(40.0, 2.5 * float(T[[cs, cn]].max().max()))
+                ax.set_ylim(lo, hi)
+                ax.set_xticks(range(len(fits))); ax.set_xticklabels([f.replace(" f0", "\nf0") for f in fits], fontsize=9)
+                ax.set_xlim(-0.5, len(fits) - 0.5)
+                ax.set_title(f"{title}:  {what}", fontsize=10)
+            axes[i, 0].set_ylabel(r"$-\ln L_{\rm truth} - (-\ln L_{\rm fit})$  [nats]")
+        axes[0, 0].text(0.01, 0.03, "below 0: the truth has the HIGHER likelihood", transform=axes[0, 0].transAxes, fontsize=8.5, color=DP.C["red"])
+        axes[0, 1].legend(fontsize=9, loc="upper right")
+        fig.suptitle(fig_name, fontsize=13)
+        plt.show()
+    return fig

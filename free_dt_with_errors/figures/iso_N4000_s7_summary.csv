@@ -1,0 +1,3 @@
+fit,f0 parameters,NN weights,start,ρ_dm [M☉/pc³],pull ρ,h_dm [pc],pull h,Δt [Myr],pull Δt,lnL_fit,lnL_truth,ΔlnL,evaluations,converged,max |Φ_NN|/Φ_0
+true f0 family + static potential,3,,802 Myr,0.01333 ± 0.00220,+1.5σ,188.7 ± 32.4,-1.9σ,797.91 ± 15.58,-0.1σ,-46326.86,-46333.2,6.35,189,True,
+NF 16 p + static potential,16,,802 Myr,0.01304,no σ,195.2,no σ,791.76,no σ,-46325.93,-46333.2,7.28,300,False,

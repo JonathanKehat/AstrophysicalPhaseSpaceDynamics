@@ -100,3 +100,41 @@ def metrics(rec, z_max, cov=None, cov_yard=None, yard=None):
         for k, v in compare(phi_tot, pt, S.dphi_static(z, A, h) + fnn[idx], kt, sigma_phi(A, h, cov, idx, th), sy).items():
             out[k + "_total"] = v
     return out
+
+
+def node_pull2(rec, z_max, cov=None, cov_yard=None, yard=None):
+    """(z nodes, [(Phi_fit - Phi_true) / sigma_Phi]^2 at them) of the potential `metrics` calls total (with an NN: the
+    static part + Phi_NN at T_OBS) or else static; sigma_Phi from the fit's own covariance, else the yardstick's."""
+    if cov is None:
+        cov = rec.get("cov")
+        if cov is None or not np.all(np.isfinite(cov)):
+            cov = rec.get("cov_cond")
+    idx = z_nodes(z_max)
+    z = S.ZGRID[idx]
+    A, h = rec["A"], rec["h"]
+    phi, th = S.phi_static(z, A, h), None
+    if rec.get("pot") == "nn":
+        th = _nn_at_obs(rec)[0]
+        phi = phi + (S.TDPot.of(rec).phi_nn([S.T_OBS])[0])[idx]
+    sig = sigma_phi(A, h, cov, idx, th)
+    if sig is None or not (np.all(np.isfinite(sig)) and np.all(sig > 0)):
+        sig = sigma_phi(yard[0], yard[1], cov_yard, idx)
+    return z, ((phi - S.phi_static(z)) / sig) ** 2
+
+
+def chi2_red_both(z, pull2, z_stars, npar, z_min=Z_MIN):
+    """The reduced chi2 of the potential counted in two ways on the same range (the nodes z): per height, every grid
+    height once, chi2 / (N_heights - p); per star, every measured star in that range once, at its own height (pull2
+    interpolated to it), chi2 / (N_stars - p).  Returns dict(n_grid, red_grid, n_star, red_star); nan when p >= N."""
+    zs = np.asarray(z_stars)
+    zs = zs[(np.abs(zs) >= z_min) & (np.abs(zs) <= np.abs(z).max())]
+    red = lambda c, n: float(c / (n - npar)) if n > npar else float("nan")
+    return dict(n_grid=int(len(z)), red_grid=red(np.sum(pull2), len(z)),
+                n_star=int(len(zs)), red_star=red(np.sum(np.interp(zs, z, pull2)), len(zs)))
+
+
+def chi2_title(b, npar):
+    """The two-line panel title of chi2_red_both (the potential panel's only title: USER 2026-12-10)."""
+    f = lambda v, n: f"{v:.2f}" if np.isfinite(v) else f"undefined ($p$ = {npar} ≥ {n})"
+    return (f"$\\chi^2_{{\\rm red}}$ per height (each of the {b['n_grid']} grid heights counts once) = {f(b['red_grid'], b['n_grid'])}\n"
+            f"$\\chi^2_{{\\rm red}}$ per star (each of the {b['n_star']:,} measured stars counts once) = {f(b['red_star'], b['n_star'])}".replace(",", " "))

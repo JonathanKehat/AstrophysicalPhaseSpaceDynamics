@@ -170,11 +170,11 @@ def task4_table(case="shifted"):
     return pd.DataFrame(rows).set_index("run") if rows else pd.DataFrame()
 
 
-def task4_potentials(case="shifted"):
+def task4_potentials(case="shifted", seed=None):
     """Phi(z) of the truth, the start and the fit (at the snapshot and its time average), one panel per run."""
     plt = _plt()
     st = jload(f"DIAG_task4_{case}.json")
-    keys = [k for k in st if not k.endswith("truth") and not st[k].get("partial")]
+    keys = [k for k in st if not k.endswith("truth") and not st[k].get("partial") and (seed is None or f"|s{seed}|" in k)]
     if not keys:
         return None
     fig, axes = plt.subplots(2, len(keys), figsize=(3.6 * len(keys), 6.2), sharex=True, squeeze=False)
@@ -202,15 +202,17 @@ def task4_potentials(case="shifted"):
     axes[0, 0].set_ylabel(r"$\Phi$ [(km/s)$^2$]")
     axes[1, 0].set_ylabel(r"$\Phi_{\rm fit}(z, t) - \Phi_{\rm true}$   (t = 0 … 800 Myr, light → dark)")
     axes[0, 0].legend(fontsize=8)
-    fig.suptitle(f"{CASE_NAME[case]}: potentials of the extreme-TDP runs (shaded: the range holding 95 % of the stars)", fontsize=11)
+    fig.suptitle(f"{CASE_NAME[case]}{'' if seed is None else f', data set {seed}'}: potentials of the extreme-TDP runs "
+                 "(shaded: the range holding 95 % of the stars)", fontsize=11)
     fig.tight_layout()
     return fig
 
 
-def task4_traces(case="shifted"):
+def task4_traces(case="shifted", seed=None):
     plt = _plt()
     st = jload(f"DIAG_task4_{case}.json")
-    keys = [k for k in st if not k.endswith("truth") and not st[k].get("partial") and st[k]["case"] != "S"]
+    keys = [k for k in st if not k.endswith("truth") and not st[k].get("partial") and st[k]["case"] != "S"
+            and (seed is None or f"|s{seed}|" in k)]
     if not keys:
         return None
     fig, ax = plt.subplots(figsize=(7, 3.8))
@@ -293,3 +295,263 @@ def task5_table(case, sweep):
                      "chi2 per node": np.mean([r["ref"]["chi2"] / r["ref"]["n_nodes"] for r in rs]),
                      "Phi rel. RMS": f("rel_rms"), "K_z rel. RMS": f("kz_rms")})
     return pd.DataFrame(rows).set_index(sweep) if rows else pd.DataFrame()
+
+
+# ---- Tasks 1 and 3: the table results/DIAG_task1_table.csv ---------------------------------------------------------
+DFS = ("1", "NF8", "NF16", "NF32")
+DF_NAME = {"1": "true family", "NF8": "NF 8", "NF16": "NF 16", "NF32": "NF 32"}
+SEED_COL = {122: C["blue"], 3: C["aqua"], 7: C["orange"]}
+
+
+def task1_load(case=None):
+    import pandas as pd
+    df = pd.read_csv(os.path.join(RES, "DIAG_task1_table.csv"))
+    return df if case is None else df[df.case == case]
+
+
+def _seed_points(ax, df, col, scale=1.0, **kw):
+    for seed, c in SEED_COL.items():
+        d = df[df.seed == seed].set_index("DF")
+        x = [i + 0.18 * (list(SEED_COL).index(seed) - 1) for i, k in enumerate(DFS) if k in d.index]
+        ax.plot(x, [scale * d.loc[k, col] for k in DFS if k in d.index], "o", color=c, ms=8, mec=C["surface"], mew=1.2,
+                label=f"data set {seed}", **kw)
+    ax.set_xticks(range(len(DFS)))
+    ax.set_xticklabels([DF_NAME[k] for k in DFS])
+    ax.set_xlim(-0.5, len(DFS) - 0.5)
+
+
+def task1_figure(case):
+    """-ln L at the TRUE potential minus -ln L at the fit: static (c - b) and with the TDP (d - a), every data set."""
+    plt = _plt()
+    df = task1_load(case)
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), sharey=True)
+    for ax, col, title in zip(axes, ("c_minus_b", "d_minus_a"),
+                              ("static:  true potential (TDP = 0)  −  static fit",
+                               "TDP on:  true potential (NN re-optimised)  −  TDP fit")):
+        ax.axhspan(-1e4, 0, color=C["red"], alpha=0.07)
+        ax.axhline(0, color=C["ink"], lw=0.8)
+        for lev, lab in zip(LEV, ("1σ", "2σ", "3σ")):
+            ax.axhline(lev, color=C["muted"], lw=0.7, ls="--")
+            ax.text(len(DFS) - 0.52, lev, lab, fontsize=8, color=C["muted"], va="bottom", ha="right")
+        _seed_points(ax, df, col)
+        ax.set_yscale("symlog", linthresh=6, linscale=1.6)
+        ax.set_yticks([-100, -10, -3, 0, 3, 10, 100]); ax.set_yticklabels(["−100", "−10", "−3", "0", "3", "10", "100"])
+        ax.set_ylim(-150, 150)
+        ax.set_title(title, fontsize=10)
+        ax.set_xlabel("DF model")
+    axes[0].set_ylabel(r"$-\ln L_{\rm truth} - (-\ln L_{\rm fit})$  [nats]")
+    axes[0].text(-0.45, -60, "truth BELOW the fit minimum:\nthe fit is not at its minimum", fontsize=8, color=C["red"])
+    axes[1].legend(fontsize=8, loc="upper left")
+    fig.suptitle(f"{CASE_NAME[case]}: is the truth compatible with the fit?  (dashed: likelihood-ratio levels for 2 parameters)", fontsize=11)
+    fig.tight_layout()
+    return fig
+
+
+def task1_nsigma():
+    """The n-sigma of the truth: likelihood ratio (x) against the Hessian number of the notebooks (y), both mocks."""
+    plt = _plt()
+    df = task1_load()
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.6), sharex=True, sharey=True)
+    cols = dict(zip(DFS, (C["blue"], C["aqua"], C["yellow"], C["violet"])))
+    lo, hi = 0.08, 60
+    for ax, (x, y, title) in zip(axes, (("nsig_LR_static", "nsig_hess_b", "static fits"), ("nsig_LR_tdp", "nsig_hess_a", "fits with the TDP"))):
+        ax.plot([lo, hi], [lo, hi], color=C["ink"], lw=0.8)
+        ax.fill_between([lo, hi], [2 * lo, 2 * hi], [lo / 2, hi / 2], color=C["muted"], alpha=0.08)
+        for k in DFS:
+            for case, mk in (("shifted", "o"), ("w10_20", "s")):
+                d = df[(df.DF == k) & (df.case == case)]
+                ax.plot(np.clip(d[x], lo * 1.25, None), d[y], mk, color=cols[k], ms=8, mec=C["surface"], mew=1.2,
+                        label=f"{DF_NAME[k]}, {CASE_NAME[case].split(' (')[0]}")
+        ax.set_xscale("log"); ax.set_yscale("log"); ax.set_xlim(lo, hi); ax.set_ylim(lo, hi)
+        ax.set_title(title + f"   ({int(df[y].isna().sum())} of {len(df)} have no Hessian error)", fontsize=10)
+        ax.set_xlabel(r"n-σ of the truth from the likelihood ratio  ($\Delta\ln L$, 2 parameters)")
+    axes[0].set_ylabel("n-σ of the truth from the reported (Hessian) errors")
+    axes[0].legend(fontsize=7.5, ncol=2, loc="upper left")
+    fig.suptitle("Reported errors against the likelihood ratio (line: equal; band: within a factor 2; "
+                 "points at the left edge: truth at or below the fit minimum)", fontsize=11)
+    fig.tight_layout()
+    return fig
+
+
+def task1_view(case):
+    """The readable part of the Task 1 + 3 table."""
+    df = task1_load(case).copy()
+    out = df[["seed", "DF"]].copy()
+    out["TDP fit (a)"], out["static fit (b)"] = df.nll_a, df.nll_b
+    out["truth, TDP=0 (c)"], out["truth, TDP re-opt. (d)"] = df.nll_c, df.nll_d
+    out["a − b"], out["c − b"], out["d − a"] = df.a_minus_b, df.c_minus_b, df.d_minus_a
+    out["truth below static fit"], out["truth below TDP fit"] = df.truth_below_static_fit, df.truth_below_tdp_fit
+    out["rho_dm (b)"], out["h (b)"], out["rho_dm (a)"], out["h (a)"] = df.rho0_b, df.h_b, df.rho0_a, df.h_a
+    return out.set_index(["seed", "DF"])
+
+
+def task3_figure(case):
+    """Task 3: the relative RMS error of Phi and of K_z on the data's z range, static fit and TDP fit (total, t_obs)."""
+    plt = _plt()
+    df = task1_load(case)
+    fig, axes = plt.subplots(1, 3, figsize=(15, 4), sharex=True)
+    for ax, (cb, ca, title) in zip(axes, (("b_rel_rms_static", "a_rel_rms_total", r"relative RMS error of $\Phi$  [%]"),
+                                          ("b_kz_rms_static", "a_kz_rms_total", r"relative RMS error of $K_z$  [%]"),
+                                          ("b_chi2_yard_static", "a_chi2_yard_total", r"$\chi^2_\Phi$ per node  ($\sigma_\Phi$ of the static true-family fit)"))):
+        for col, mk, lab, dx in ((cb, "o", "static fit", -0.12), (ca, "D", "TDP fit: static + NN at $t_{obs}$", 0.12)):
+            for seed, c in SEED_COL.items():
+                d = df[df.seed == seed].set_index("DF")
+                sc = 100.0 if "rms" in col else 1.0 / d["b_n_nodes_static"].iloc[0]
+                ax.plot([i + dx + 0.07 * (list(SEED_COL).index(seed) - 1) for i in range(len(DFS))], [sc * d.loc[k, col] for k in DFS],
+                        mk, color=c, ms=7, mec=C["surface"], mew=1, alpha=1.0 if mk == "o" else 0.75,
+                        label=f"{lab}, data set {seed}")
+        ax.set_yscale("log")
+        ax.set_xticks(range(len(DFS))); ax.set_xticklabels([DF_NAME[k] for k in DFS])
+        ax.set_title(title, fontsize=10)
+    axes[2].axhline(1, color=C["ink"], lw=0.8)
+    axes[0].legend(fontsize=7.5, ncol=2)
+    fig.suptitle(f"{CASE_NAME[case]}: error of the fitted potential on |z| ≤ {df.z_max_pc.mean():.0f} pc (95 % of the stars)", fontsize=11)
+    fig.tight_layout()
+    return fig
+
+
+# ---- Task 2: all three surfaces, the error estimates side by side, multi-start, coverage ------------------------
+GRID_MODES = (("static", "1", "static potential"), ("nnfrozen", "1+NN", "TDP on, NN frozen at its fit"),
+              ("nnprofiled", "1+NN", "TDP on, NN re-optimised at every node"))
+
+
+def task2_surface3(case, seed=7):
+    """-ln L(rho_dm, h) with the DF re-optimised at every node: static, NN frozen, NN re-optimised (coarser grid)."""
+    import pandas as pd
+    plt = _plt()
+    sg = pd.read_csv(os.path.join(RES, f"DIAG_task2_sigmas_{case}.csv"))
+    fig, axes = plt.subplots(1, 3, figsize=(15, 4.6), sharex=True, sharey=True)
+    for ax, (mode, key, title) in zip(axes, GRID_MODES):
+        d = np.load(os.path.join(RES, f"DIAG_task2_{case}_s{seed}_grid_{mode}.npz"))
+        from scipy.interpolate import RectBivariateSpline
+        D0 = d["nll"] - float(d["nll_fit"])
+        a, h = np.linspace(d["As"][0], d["As"][-1], 321), np.linspace(d["hs"][0], d["hs"][-1], 341)
+        D = RectBivariateSpline(d["As"], d["hs"], D0, kx=3, ky=3)(a, h)      # the valley is narrower than the node spacing
+        lev = [float(D.min()) + l for l in LEV]
+        cs = ax.contour(RHO * a, h, D.T, levels=lev, colors=[C["blue"]], linewidths=[2, 1.4, 0.9])
+        ax.clabel(cs, fmt=dict(zip(lev, ("1σ", "2σ", "3σ"))), fontsize=8)
+        ax.contourf(RHO * a, h, D.T, levels=[float(D.min()) - 1e-9, *lev], colors=[C["blue"]], alpha=0.10)
+        A2, H2 = np.meshgrid(d["As"], d["hs"], indexing="ij")
+        ax.plot(RHO * A2.ravel(), H2.ravel(), ".", color=C["muted"], ms=1.5)
+        r = sg[(sg.seed == seed) & (sg.fit == key)].iloc[0]
+        _ellipse(ax, r.rho0 / RHO, r.h, r.sig_rho0_reported / RHO, r.sigh_reported, r.corr_reported, C["orange"],
+                 f"reported error ellipse ({'NN held fixed' if r.reported_kind == 'cond' else 'Hessian, all parameters'})")
+        ax.plot(r.rho0, r.h, "o", color=C["orange"], ms=7, mec=C["surface"], mew=1.5, label="the fit")
+        ax.plot(RHO * A_TRUE, H_TRUE, "*", color=C["ink"], ms=13, mec=C["surface"], mew=1, label="truth")
+        ax.set_title(f"{title}\n{len(d['As'])} × {len(d['hs'])} nodes (dots); lowest node {D0.min():+.2f} nats from the fit", fontsize=9.5)
+        ax.set_xlabel(r"$\rho_{\rm dm}$ [M$_\odot$ pc$^{-3}$]")
+        ax.legend(loc="upper right", fontsize=7.5)
+    axes[0].set_ylabel(r"$h_{\rm dm}$ [pc]")
+    axes[0].set_xlim(0.0078, 0.0142); axes[0].set_ylim(175, 335)
+    fig.suptitle(f"{CASE_NAME[case]}, true DF family, data set {seed}: likelihood-ratio contours (blue) against the reported ellipse (orange)",
+                 fontsize=11)
+    fig.tight_layout()
+    return fig
+
+
+def task2_errors(case):
+    """One row per data set and estimate of sigma(rho_dm), sigma(h) for the true DF family."""
+    import pandas as pd
+    sg = pd.read_csv(os.path.join(RES, f"DIAG_task2_sigmas_{case}.csv"))
+    rows = []
+    for seed in (122, 3, 7):
+        for key, model in (("1", "static"), ("1+NN", "TDP")):
+            r = sg[(sg.seed == seed) & (sg.fit == key)].iloc[0]
+            rows.append(dict(seed=seed, model=model, estimate="Hessian, reported" + (" (NN held fixed)" if r.reported_kind == "cond" else ""),
+                             sig_rho=r.sig_rho0_reported, sig_h=r.sigh_reported))
+        for mode, key, title in GRID_MODES:
+            g = grid_stats(os.path.join(RES, f"DIAG_task2_{case}_s{seed}_grid_{mode}.npz"))
+            name = {"static": "static", "nnfrozen": "TDP", "nnprofiled": "TDP"}[mode]
+            tag = {"static": "", "nnfrozen": ", NN frozen", "nnprofiled": ", NN re-optimised"}[mode]
+            rows.append(dict(seed=seed, model=name, estimate="profile likelihood (2-D grid)" + tag, sig_rho=RHO * g["sig_A_profile"], sig_h=g["sig_h_profile"]))
+            rows.append(dict(seed=seed, model=name, estimate="posterior sd (2-D grid)" + tag, sig_rho=RHO * g["sig_A_post"], sig_h=g["sig_h_post"]))
+    return pd.DataFrame(rows)
+
+
+def task2_errors_figure(case):
+    plt = _plt()
+    T = task2_errors(case)
+    est = sorted(dict.fromkeys(zip(T.model, T.estimate)), key=lambda me: me[0] != "static")
+    fig, axes = plt.subplots(1, 2, figsize=(13, 4.4), sharey=True)
+    for ax, col, xl in zip(axes, ("sig_rho", "sig_h"), (r"$\sigma(\rho_{\rm dm})$ [M$_\odot$ pc$^{-3}$]", r"$\sigma(h_{\rm dm})$ [pc]")):
+        for i, (m, e) in enumerate(est):
+            d = T[(T.model == m) & (T.estimate == e)]
+            for seed, c in SEED_COL.items():
+                v = d[d.seed == seed][col]
+                ax.plot(v, [len(est) - 1 - i + 0.18 * (list(SEED_COL).index(seed) - 1)] * len(v), "o", color=c, ms=8, mec=C["surface"], mew=1.2,
+                        label=f"data set {seed}" if i == 0 else None)
+        ax.set_yticks(range(len(est))); ax.set_yticklabels([f"{m}: {e}" for m, e in est][::-1], fontsize=8.5)
+        ax.set_xlabel(xl); ax.set_xlim(0, None)
+        ax.axhline(len(est) - 3.5, color=C["muted"], lw=0.7)
+    axes[1].legend(fontsize=8)
+    fig.suptitle(f"{CASE_NAME[case]}, true DF family: the same error from every estimate (a missing point = no positive-definite Hessian)", fontsize=11)
+    fig.tight_layout()
+    return fig
+
+
+def task2_multistart(case):
+    import pandas as pd
+    st = jload(f"DIAG_task2_{case}.json")
+    rows = []
+    for seed in (122, 3, 7):
+        ref = st[f"multistart_ref_s{seed}"]
+        for k, r in st[f"multistart_s{seed}"].items():
+            a0, h0 = k.split("|")
+            rows.append({"seed": seed, "start rho_dm / truth": float(a0), "start h [pc]": float(h0), "fit rho_dm / truth": r["A"], "fit h [pc]": r["h"],
+                         "-lnL - cached fit": r["nll"] - ref["nll"], "rho_dm - cached [sigma]": (r["A"] - ref["A"]) / r["sig_A"],
+                         "h - cached [sigma]": (r["h"] - ref["h"]) / r["sig_h"], "evaluations": r["n_eval"]})
+    return pd.DataFrame(rows).set_index(["seed", "start rho_dm / truth"])
+
+
+def coverage():
+    """The 13-data-set closure test of the static true-family fit: scatter of the best fits against the reported errors."""
+    import pandas as pd
+    rows = {}
+    c = jload("DIAG_task2_shifted.json").get("coverage")
+    if c:
+        rows[CASE_NAME["shifted"]] = {"data sets": c["n_sets"], "mean rho_dm / truth": c["mean_A"], "scatter of rho_dm": c["scatter_A"],
+                                      "mean reported sigma(rho_dm)": c["mean_sigma_A"], "rms pull rho_dm": c["rms_pull_A"], "mean h [pc]": c["mean_h"],
+                                      "scatter of h": c["scatter_h"], "mean reported sigma(h)": c["mean_sigma_h"], "rms pull h": c["rms_pull_h"],
+                                      "rms joint n-sigma": float(np.sqrt(np.mean(np.square(c["nsig"]))))}
+    p = os.path.join(RES, "DIAG_closure_w10_20.json")
+    if os.path.exists(p):
+        R = list(json.load(open(p)).values())
+        A, h = np.array([r["A"] for r in R]), np.array([r["h"] for r in R])
+        sA, sh = np.array([r["sig_A"] for r in R]), np.array([r["sig_h"] for r in R])
+        rows[CASE_NAME["w10_20"]] = {"data sets": len(R), "mean rho_dm / truth": A.mean(), "scatter of rho_dm": A.std(ddof=1), "mean reported sigma(rho_dm)": sA.mean(),
+                                     "rms pull rho_dm": float(np.sqrt(np.mean(((A - A_TRUE) / sA) ** 2))), "mean h [pc]": h.mean(), "scatter of h": h.std(ddof=1),
+                                     "mean reported sigma(h)": sh.mean(), "rms pull h": float(np.sqrt(np.mean(((h - H_TRUE) / sh) ** 2))),
+                                     "rms joint n-sigma": float(np.sqrt(np.mean([r["nsig"] ** 2 for r in R])))}
+    return pd.DataFrame(rows)
+
+
+# ---- Task 4: all data sets in one figure ---------------------------------------------------------------------------
+def task4_summary(case):
+    plt = _plt()
+    T = task4_table(case)
+    T["seed"] = [int(k.split("|")[1][1:]) for k in T.index]
+    cats = [("S", 0)] + [(c, n) for c in "AB" for n in sorted(T[T.case == c]["NN weights"].unique())]
+    fig, axes = plt.subplots(1, 3, figsize=(15, 4.2), sharex=True)
+    for ax, col, title, sc in zip(axes, ("fit: Phi rel. RMS (t_obs)", "fit: Phi rel. RMS (time mean)", "-lnL(fit) - truth"),
+                                  (r"relative RMS error of $\Phi$ at $t_{obs}$  [%]", r"relative RMS error of the TIME-AVERAGED $\Phi$  [%]",
+                                   r"$-\ln L_{\rm fit} - (-\ln L)_{\rm true\ potential}$  [nats]"), (100, 100, 1)):
+        for i, (c, n) in enumerate(cats):
+            d = T[(T.case == c) & (T["NN weights"] == n)]
+            for seed, colr in SEED_COL.items():
+                r = d[d.seed == seed]
+                ax.plot([i + 0.18 * (list(SEED_COL).index(seed) - 1)] * len(r), sc * r[col], "o" if r["converged"].all() else "X", color=colr, ms=8,
+                        mec=C["surface"], mew=1.2, label=f"data set {seed}" if i == 0 else None)
+            if sc == 100 and c != "S" and col.endswith("(t_obs)"):
+                ax.plot([i - 0.35, i + 0.35], [100 * d["start: Phi rel. RMS"].mean()] * 2, color=C["muted"], ls=":", lw=1.5,
+                        label="start" if (c, n) == cats[1] else None)
+        ax.set_xticks(range(len(cats)))
+        ax.set_xticklabels(["S"] + [f"{c}\n{n} w." for c, n in cats[1:]], fontsize=9)
+        ax.set_title(title, fontsize=10)
+        if sc == 100:
+            ax.set_yscale("log")
+        else:
+            ax.set_yscale("symlog", linthresh=10); ax.axhline(0, color=C["ink"], lw=0.8)
+    axes[0].legend(fontsize=8)
+    fig.suptitle(f"{CASE_NAME[case]}, 20000 stars: S = static fit, A = TDP only, B = 50 % static + TDP (number = NN weights; × = stopped at the 1500-evaluation cap)", fontsize=11)
+    fig.tight_layout()
+    return fig
