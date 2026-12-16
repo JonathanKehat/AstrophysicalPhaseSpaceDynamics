@@ -1,7 +1,8 @@
 """The cluster front end of the error-diagnosis extension: one deterministic index per job.
 
     python -m experiments.diag_cluster list                 the grid: index, name, what it runs
-    python -m experiments.diag_cluster todo                 the indices without a completion marker (for submit.sh)
+    python -m experiments.diag_cluster todo [prefix]        the indices without a completion marker (for submit.sh);
+                                                            with a prefix: only the jobs whose name starts with it
     python -m experiments.diag_cluster status               done / not done per index
     python -m experiments.diag_cluster run --index 7        one job (on an allocated node)
     python -m experiments.diag_cluster pilot                environment check + the timing test (~2 min, on a node)
@@ -49,6 +50,13 @@ def grid():
     # 2026-12-12: the static potential with a free Delta t (experiments.free_dt): the six fits of one mock and data set
     for c in ("shifted", "w10_20", "iso"):
         g += [(f"freedt_{c}_s{s}", c, "free_dt", "run", "full", dict(DIAG_SEEDS=str(s), DIAG_PART=f"s{s}")) for s in SEEDS]
+    # 2026-12-16: the valley test on the constant-density halo (experiments.valley_test): one mock x data set x f0 model,
+    # the true family and NF 8 / 16 / 32, the flows free and z-mirror symmetric
+    for c in ("shifted", "w10_20", "iso"):
+        for s in SEEDS:
+            g += [(f"valley_{c}_s{s}_{k}{'_zm' if zm else ''}", c, "valley_test", "run", "full",
+                   dict(SNN_DM="const", VAL_KEY=k, DIAG_SEEDS=str(s), **({"FDT_MIRROR": "z"} if zm else {})))
+                  for k, zm in (("true", 0), ("NF8", 0), ("NF16", 0), ("NF32", 0), ("NF8", 1), ("NF16", 1), ("NF32", 1))]
     return g
 
 
@@ -135,13 +143,14 @@ if __name__ == "__main__":
     G = grid()
     if cmd == "list":
         for i, g in enumerate(G):
-            print(f"{i:2d}  {g[0]:26s} {g[2]}.{g[3]}({g[4] or ''})")
+            print(f"{i:2d}  {g[0]:28s} {g[2]}.{g[3]}({g[4] or ''})")
         print(f"{len(G)} jobs")
     elif cmd == "todo":
-        print(",".join(str(i) for i in range(len(G)) if not is_done(i)))
+        pre = sys.argv[2] if len(sys.argv) > 2 else ""
+        print(",".join(str(i) for i in range(len(G)) if G[i][0].startswith(pre) and not is_done(i)))
     elif cmd == "status":
         for i, g in enumerate(G):
-            print(f"{i:2d}  {g[0]:26s} {'done' if is_done(i) else '-'}")
+            print(f"{i:2d}  {g[0]:28s} {'done' if is_done(i) else '-'}")
         print(f"{sum(is_done(i) for i in range(len(G)))} of {len(G)} complete")
     elif cmd == "run":
         run(int(sys.argv[sys.argv.index("--index") + 1]))

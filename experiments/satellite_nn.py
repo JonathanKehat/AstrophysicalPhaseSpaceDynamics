@@ -108,6 +108,10 @@ SIGMA_Z, SIGMA_W = C.Z0_SIGMA, C.W0_SIGMA
 ERRORS = os.environ.get("SNN_ERRORS", "0") == "1"      # measurement errors + ln cosh DM (module docstring)
 if ERRORS:
     D.DM_FORM = "lncosh"
+HALO_CONST = os.environ.get("SNN_DM", "") == "const"   # the standard halo: a constant dark-matter density over the
+if HALO_CONST:                                         # stars' heights, Phi_dm = 2 pi G rho_dm z^2; h_dm does not exist
+    assert ERRORS, "SNN_DM=const is implemented with SNN_ERRORS=1"
+    D.DM_FORM = "const"
 CKPT = int(os.environ.get("SNN_CKPT", "200" if ERRORS else "0"))   # steps per autograd checkpoint segment of the
                                                        # back-integration (0 = none; the cubature needs it: 5x the points)
 A_BOUNDS = (0.05, 10.0)        # of A = rho_dm / RHO_DM (SCALE "rho")
@@ -166,6 +170,8 @@ def phi_baryons(z):
 
 def _dm_phi(zz, A, h, lib):
     """The dark-matter layer's potential in the module's form (cosh_dm.DM_FORM), numpy or torch."""
+    if D.DM_FORM == "const":
+        return 0.5 * D._G4 * _rho(A) * zz ** 2
     if D.DM_FORM == "lncosh":
         return D._G4 * _rho(A) * h ** 2 * lib.log(lib.cosh(zz / h))
     return D._G4 * _rho(A) * h ** 2 * (lib.cosh(zz / h) - 1.0)

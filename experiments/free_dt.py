@@ -48,7 +48,8 @@ T_TRUE = S.T_OBS
 N_STEPS = int(round(S.T_OBS / DT_STEP))             # leapfrog steps of every back-integration, whatever Delta t
 T_BOUNDS = (200.0, 2000.0)                          # of Delta t [Myr]
 ST = 0.001                                          # ln(Delta t / T_OBS) enters the optimiser in units of 0.1 %
-POT = ("xA", "xh", "xt")
+POT = ("xA", "xt") if S.HALO_CONST else ("xA", "xh", "xt")     # the potential's free parameters (no h_dm in a constant halo)
+_UNIT = {"xA": S.SA, "xh": S.SH, "xt": ST}          # optimiser units -> ln
 KEYS = ("true", "NF8", "NF16", "NF32", "NF16+NN", "NF32+NN")
 WARM = {"NF16": "NF8", "NF32": "NF16", "NF16+NN": "NF16", "NF32+NN": "NF32"}      # the fit a fit starts from
 START = (0.6, 350.0)                                # (rho_dm / 0.01, h_dm [pc]) of the first fits
@@ -57,7 +58,7 @@ SCAN_T = np.arange(600.0, 1000.1, 2.0)              # the Delta t scan that pick
 CONFIG = {"smoke": dict(N=1500, seeds=(7,), keys=("true", "NF16", "NF16+NN"), cap=6, grid=3, starts=2),
           "local": dict(N=4000, seeds=(7,), keys=("true", "NF16"), cap=int(os.environ.get("FDT_CAP", 300)), grid=7, starts=3),
           "full": dict(N=20000, seeds=(122, 3, 7), keys=KEYS, cap=int(os.environ.get("FDT_CAP", 4000)), grid=15, starts=3)}
-PREFIX = "FDT"
+PREFIX = "FDTC" if S.HALO_CONST else "FDT"         # FDTC: the constant-density halo (SNN_DM=const)
 _TS = S.T_OBS * (1.0 - torch.arange(N_STEPS + 1, dtype=torch.float64) / N_STEPS)   # the NN's clock: t / Delta t * T_OBS
 
 
@@ -110,6 +111,10 @@ class FitDt(S.Fit):
     def __init__(self, f0, pot, A=S.A_TRUE, h=S.H_TRUE, T=T_TRUE, **kw):
         super().__init__(f0, pot, A, h, **kw)
         self.xt = torch.nn.Parameter(torch.tensor(math.log(T / S.T_OBS) / ST))
+        if S.HALO_CONST:                             # h_dm is not in the potential: a fixed number, not a parameter
+            v = self.xh.detach().clone()
+            del self.xh
+            self.register_buffer("xh", v)
 
     def T(self):
         return S.T_OBS * torch.exp(torch.clamp(self.xt * ST, *np.log(np.array(T_BOUNDS) / S.T_OBS)))
@@ -268,10 +273,10 @@ def cov3(m, zt, wt, rel_cut=1e-9):
     Hm = S.hessian(m, zt, wt)
     i3 = [names.index(n) for n in POT]
     rest = [i for i in range(len(names)) if i not in i3]
-    D3 = np.diag([S.SA, S.SH, ST])
+    D3, n3 = np.diag([_UNIT[n] for n in POT]), len(POT)
     info = dict(H=Hm, n_params=len(names), grad_max=float(np.abs(g).max()))
     if not np.all(np.isfinite(Hm)):
-        return np.full((3, 3), np.nan), info
+        return np.full((n3, n3), np.nan), info
     lam, V = np.linalg.eigh(Hm[np.ix_(rest, rest)]) if rest else (np.zeros(0), np.zeros((0, 0)))
     keep = lam > rel_cut * max(lam.max(initial=0.0), 1.0)
     Hp = (V[:, keep] / lam[keep]) @ V[:, keep].T if keep.any() else np.zeros((len(rest),) * 2)
@@ -286,16 +291,16 @@ def cov3(m, zt, wt, rel_cut=1e-9):
             np.linalg.cholesky(M)
             return D3 @ np.linalg.inv(M) @ D3
         except np.linalg.LinAlgError:
-            return np.full((3, 3), np.nan)
+            return np.full((n3, n3), np.nan)
     info["cond"] = inv(Hm[np.ix_(i3, i3)])
     return inv(Sc), info
 
 
 def sigmas(rec):
     """(sigma of rho_dm / 0.01, of h_dm [pc], of Delta t [Myr]) of a record (NaN without a covariance)."""
-    c = np.asarray(rec["cov"], float) if rec.get("cov") is not None else np.full((3, 3), np.nan)
-    d = np.sqrt(np.where(np.diag(c) > 0, np.diag(c), np.nan))
-    return rec["A"] * d[0], rec["h"] * d[1], rec["T"] * d[2]
+    c = np.asarray(rec["cov"], float) if rec.get("cov") is not None else np.full((len(POT),) * 2, np.nan)
+    d = dict(zip(POT, np.sqrt(np.where(np.diag(c) > 0, np.diag(c), np.nan))))
+    return rec["A"] * d["xA"], rec["h"] * d.get("xh", np.nan), rec["T"] * d["xt"]
 
 
 # ---- ln L over (rho_dm, Delta t) ---------------------------------------------------------------------------------
@@ -395,7 +400,7 @@ def one(key, zt, wt, Sg, cfg, tag, st, start_state, start, label=None, finish=Tr
 def run(mode="full"):
     cfg = CONFIG[mode]
     global PREFIX
-    PREFIX = "FDT" if mode != "smoke" else "FDT_smoke"
+    PREFIX = ("FDTC" if S.HALO_CONST else "FDT") + ("" if mode != "smoke" else "_smoke")
     st = DC.Store(f"results/{PREFIX}_{S.CASE}.json")
     keys = tuple(os.environ["FDT_KEYS"].split(",")) if "FDT_KEYS" in os.environ else cfg["keys"]
     for seed in (DC.SEEDS if "DIAG_SEEDS" in os.environ else cfg["seeds"]):
@@ -419,7 +424,7 @@ def run(mode="full"):
         tr = st[f"{tag}|truth"]
         states = {}
         for key in keys:
-            src = WARM.get(key)
+            src = None if os.environ.get("FDT_COLD") else WARM.get(key)     # FDT_COLD=1: every key from the teeth, no warm start
             if src is not None and src not in states and f"{tag}|{src}" in st and st[f"{tag}|{src}"].get("stage"):
                 states[src] = torch.load(path(tag, src) + ".pt")
             t0 = time.time()

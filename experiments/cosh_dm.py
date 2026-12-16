@@ -48,13 +48,17 @@ _BARYONS = ((sim.rho0_thin, sim.h_thin_pc), (sim.rho0_thick, sim.h_thick_pc),
 _MY = sim.MYR_TO_TUNIT
 DM_FORM = "cosh"      # the dark-matter layer: "cosh" = rho cosh(z/h), Phi = 4 pi G rho h^2 [cosh(z/h) - 1] (this
                       # module's model, every cache before 2026-11-19); "lncosh" = a sech^2 sheet rho sech^2(z/h),
-                      # Phi = 4 pi G rho h^2 ln cosh(z/h) (set by satellite_nn when SNN_ERRORS = 1)
+                      # Phi = 4 pi G rho h^2 ln cosh(z/h) (set by satellite_nn when SNN_ERRORS = 1); "const" = a halo of
+                      # constant density rho, Phi = 2 pi G rho z^2, h unused (satellite_nn, SNN_DM = const)
 
 
 # ---- potential -------------------------------------------------------------
 def dphi_dz(z, h, rho, lib=np):
     """dPhi/dz [(km/s)^2/pc]: 3 sech^2 baryon sheets + the DM layer (DM_FORM)."""
-    out = _G4 * rho * h * (lib.tanh(z / h) if DM_FORM == "lncosh" else lib.sinh(z / h))
+    if DM_FORM == "const":
+        out = _G4 * rho * z
+    else:
+        out = _G4 * rho * h * (lib.tanh(z / h) if DM_FORM == "lncosh" else lib.sinh(z / h))
     for r, hh in _BARYONS:
         out = out + _G4 * r * hh * lib.tanh(z / hh)
     return out
@@ -62,7 +66,10 @@ def dphi_dz(z, h, rho, lib=np):
 
 def d2phi_dz2(z, h, rho, lib=np):
     """d2Phi/dz2 = 4 pi G rho_tot(z) [(km/s)^2/pc^2]."""
-    out = _G4 * rho * (1.0 / lib.cosh(z / h) ** 2 if DM_FORM == "lncosh" else lib.cosh(z / h))
+    if DM_FORM == "const":
+        out = _G4 * rho + 0.0 * z
+    else:
+        out = _G4 * rho * (1.0 / lib.cosh(z / h) ** 2 if DM_FORM == "lncosh" else lib.cosh(z / h))
     for r, hh in _BARYONS:
         out = out + _G4 * r / lib.cosh(z / hh) ** 2
     return out
@@ -71,7 +78,9 @@ def d2phi_dz2(z, h, rho, lib=np):
 def force_and_slope(z, h, rho):
     """(dPhi/dz, d2Phi/dz2) as torch tensors, the tanh's shared (sech^2 = 1 - tanh^2): what the tangent map
     of the back-integration needs at every step."""
-    if DM_FORM == "lncosh":
+    if DM_FORM == "const":
+        f, s = _G4 * rho * z, _G4 * rho + 0.0 * z
+    elif DM_FORM == "lncosh":
         t = torch.tanh(z / h)
         f, s = _G4 * rho * h * t, _G4 * rho * (1.0 - t * t)
     else:
@@ -85,7 +94,10 @@ def force_and_slope(z, h, rho):
 def potential(z, h=H_TRUE, rho=RHO_TRUE):
     """Phi(z) [(km/s)^2]."""
     z = np.asarray(z, dtype=float)
-    dm = np.log(np.cosh(z / h)) if DM_FORM == "lncosh" else (np.cosh(z / h) - 1.0)
+    if DM_FORM == "const":
+        dm = 0.5 * (z / h) ** 2
+    else:
+        dm = np.log(np.cosh(z / h)) if DM_FORM == "lncosh" else (np.cosh(z / h) - 1.0)
     return (_G4 * rho * h ** 2 * dm
             + sum(_G4 * r * hh ** 2 * np.log(np.cosh(z / hh)) for r, hh in _BARYONS))
 

@@ -167,3 +167,22 @@ On the Mac, after the download (section 7, `cp -R .../results/FDT_* results/`):
 ```bash
 /usr/bin/python3 free_dt_with_errors/make_notebooks.py && free_dt_with_errors/run_notebooks.sh
 ```
+
+## Valley test on the constant-density halo (2026-12-16)
+
+Indices 78–140 (`valley_*`): 3 mocks (shifted, 10+20, isothermal) × 3 data sets × 7 f0 models (true family; NF 8,
+16, 32 free; NF 8, 16, 32 z-mirror). One job fits 4000 stars from 7 starts (3 lowest teeth of a Δt scan at ρ_dm 0.006
+and at 0.012, plus a reference start at the truth), then refits f0 on 60 000 new stars at every minimum and at the
+truth (`experiments/valley_test.py`). Output: `results/VAL_<case>_s<seed>_<key>[_zm].json`.
+
+```bash
+cd /sci/labs/orenslone/$USER/phasespace_diag && git pull --ff-only
+PILOT=1 bash cluster/moriah/submit_valley.sh            # one L4, <= 1.5 h; must end with VALLEY PILOT PASSED
+cat run_valley/logs/valley_pilot_*.out
+DRY_RUN=1 bash cluster/moriah/submit_valley.sh
+MAX_PARALLEL=8 bash cluster/moriah/submit_valley.sh     # 63 jobs, one L4 + 4 cores + 24 GB each, 8-hour limit
+```
+
+The pilot prints the unit costs on one CPU core, on the GPU, and on the GPU with 4 processes at once; the job sizes
+above assume the GPU is no slower than the laptop per fit (not yet measured: the split fitter has never run on a GPU).
+Download: `run_valley/results/VAL_*.json` (+ `FDTC_*_split.json`, `*_big_*.json` for the details).
