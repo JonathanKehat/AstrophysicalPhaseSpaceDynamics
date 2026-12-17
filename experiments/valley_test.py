@@ -22,7 +22,11 @@ loop, not by the card).  Done pieces are skipped when the job is run again.
 Output: results/VAL_<case>_s<seed>_<key>[_zm].json, one row per start; the fits themselves in
 results/FDTC_<case>_N<N>_s<seed>_<label>[_zm]_split.{pt,json}; logs in results/valley_logs/.
 
-    python -m experiments.valley_test time       unit costs on this device (DIAG_DEVICE), for the pilot
+    python -m experiments.valley_test run_best   the blind fit at high statistics: (rho_dm, Delta t, f0) fitted together
+                                                 on NBIG stars of data set <seed> from the best of many starts, the
+                                                 deepest minimum is the answer (see run_best);
+                                                 output results/VALBEST_<case>_s<seed>_<key>[_zm].json
+    python -m experiments.valley_test time [N,..] [key,..]   unit costs on this device (DIAG_DEVICE), for the pilots
 """
 import json
 import os
@@ -35,6 +39,10 @@ REF = (800.0, 1.0)                                  # the reference start: the t
 BIG_SEED = 2001                                     # the new stars
 CONFIG = {"full": dict(N=4000, nbig=60000, teeth=3, wall=90, hops=12, a0s=A0S),
           "smoke": dict(N=1500, nbig=6000, teeth=1, wall=2, hops=2, a0s=A0S[:1])}
+# the blind fit on nbig stars (run_best): starting densities (the true 1.0 is not one of them), teeth per density,
+# basin hops of a start, full fits kept, their time limit [min] and basin hops (free_dt_split.HOPS)
+BEST = {"full": dict(nbig=60000, a0s=tuple(round(0.55 + 0.1 * i, 2) for i in range(10)), teeth=5, screen_hops=3, keep=7, wall=240, hops="10,2"),
+        "smoke": dict(nbig=6000, a0s=(0.75, 1.25), teeth=2, screen_hops=1, keep=2, wall=2, hops="2,1")}
 CASE, KEY = os.environ.get("SNN_CASE", ""), os.environ.get("VAL_KEY", "NF16")
 ZM = "_zm" if os.environ.get("FDT_MIRROR") == "z" else ""
 
@@ -105,9 +113,12 @@ def big(label, at, N, seed, nbig, hops, out):
     _dump(rec, out)
 
 
-def unit_costs():
-    """Seconds per call of the three things a job does, on this device (the pilot runs it on the CPU and on the GPU)."""
+def unit_costs(Ns=(4000, 60000), keys=("NF8", "NF32")):
+    """Seconds per call of the pieces a fit is made of, on this device (the pilots run it on the CPU and on the GPU,
+    alone and several processes at once on the one card).  With FDT_MIRROR=z: the z-mirror flows."""
+    import numpy as np
     import torch
+    from torch.nn.utils import parameters_to_vector
     from experiments import diag_common as DC
     from experiments import free_dt as FD, free_dt_split as SP, satellite_nn as S
 
@@ -119,18 +130,32 @@ def unit_costs():
             f()
         DC.sync()
         return (time.time() - t0) / n
-    for N in (4000, 60000):
+    for N in Ns:
         z, w, info = S.make_data(N, seed=7)
         zt, wt = DC.tens(z, w)
-        for key in ("NF8", "NF32"):
+        for key in keys:
             m = FD.make(key, None, info["S"])
             m.set_ref(zt, wt)
+            if SP.MIRROR:
+                m.flow.mirror = True
             O = SP.Outer(m, zt, wt)
             zb, wb = O.cloud(O.x())
             ps = DC.f0_params(m)
-            grad = clock(lambda: S._flat_grad(m, zt, wt, O.pot)) if N <= 4000 else float("nan")     # the fits: N = 4000 only
-            DC.log(f"UNIT {DC.DEVICE} {DC.THREADS} thread(s) N {N} {key}: back-integration {clock(lambda: O.cloud(O.x())):.3f} s, "
-                   f"-lnL + potential gradient {grad:.3f} s, f0 -lnL + gradient on the cloud {clock(lambda: SP._inner_fg(m, zb, wb, ps), 10):.4f} s")
+            if DC.DEVICE != "cpu":
+                torch.cuda.reset_peak_memory_stats()
+            back, grad = clock(lambda: O.cloud(O.x())), clock(lambda: S._flat_grad(m, zt, wt, O.pot))
+            gib = torch.cuda.max_memory_allocated() / 2 ** 30 if DC.DEVICE != "cpu" else float("nan")
+            f0 = clock(lambda: SP._inner_fg(m, zb, wb, ps), 10)
+            t0 = time.time()
+            SP.inner_min(m, zb, wb)                  # the f0 fit from scratch: L-BFGS + Newton
+            fit = time.time() - t0
+            x = parameters_to_vector(ps).detach().numpy().copy()
+            hess = clock(lambda: SP._inner_hess(m, zb, wb, ps, x), 1)
+            t0 = time.time()
+            SP.hop(m, zb, wb, 2, np.random.default_rng(7))
+            DC.log(f"UNIT {DC.DEVICE} {DC.THREADS} thread(s) N {N} {key}{ZM}: back-integration {back:.3f} s, -lnL + potential gradient "
+                   f"{grad:.3f} s (peak GPU memory {gib:.2f} GiB), f0 -lnL + gradient on the cloud {f0:.4f} s, f0 Hessian {hess:.2f} s, "
+                   f"f0 fit from scratch {fit:.1f} s, one basin hop {(time.time() - t0) / 2:.1f} s")
 
 
 # ---- the job ------------------------------------------------------------------------------------------------------
@@ -216,15 +241,140 @@ def run(mode="full"):
         sys.exit(f"FAILED pieces (the job is not complete; run it again): {bad}")
 
 
+def screen(A0, nbig, seed, n_teeth, hops, out):
+    """The starts at one starting density: the teeth of the Delta t scan there, and at every tooth the f0 fitted on the
+    nbig stars with the potential and Delta t HELD (seconds to minutes, against hours for a full fit).  The state of
+    each is saved: the full fit of the tooth starts from it."""
+    import numpy as np
+    import torch
+    from experiments import diag_common as DC
+    from experiments import free_dt as FD, free_dt_split as SP, satellite_nn as S
+    N = CONFIG["full"]["N"]
+    z, w, info = S.make_data(nbig, seed=seed)
+    zt, wt = DC.tens(z, w)
+    Jt = FD.truth_nll(zt, wt, info["S"])
+    Ts = FD.teeth(FD.SCAN_T, FD.dt_scan(zt[:N], wt[:N], A0, FD.START[1]), n_teeth)     # the teeth: N stars are enough
+    rng, rows = np.random.default_rng(seed), []
+    for T in Ts:
+        t0, label = time.time(), f"{KEY}@{T:.0f}x{A0}"
+        m = FD.make(KEY, None, info["S"])
+        DC.set_pot(m, A0, FD.START[1])
+        FD.set_T(m, T)
+        m.set_ref(zt, wt)
+        if SP.MIRROR:
+            m.flow.mirror = True
+        zb, wb = DC.cloud_nograd(m, zt, wt)
+        J = SP.inner_min(m, zb, wb)[0]
+        J, _ = SP.hop(m, zb, wb, hops, rng, label)
+        DC.save_atomic(torch.save, DC.state_of(m), _base(nbig, seed, label) + "_screen.pt")
+        _dump(dict(key=KEY, nll=J), _base(nbig, seed, label) + "_screen.json")
+        rows.append(dict(label=label, T=T, A=A0, lnL=(Jt - J) * N / nbig))
+        DC.log(f"N{nbig}|s{seed} {label}{ZM} start: f0 fitted at rho_dm {S.RHO_DM * A0:.4f}, Delta t {T:.0f}: "
+               f"lnL - lnL_truth {rows[-1]['lnL']:+.2f} per {N} stars [{(time.time() - t0) / 60:.1f} min]")
+    _dump(dict(A0=A0, rows=rows), out)
+
+
+def check(labels, nbig, seed, out):
+    """Every fit of `labels` as fitted, nothing refitted, on nbig stars no fit has seen (seed BIG_SEED)."""
+    import torch
+    from experiments import diag_common as DC
+    from experiments import free_dt as FD, free_dt_split as SP, satellite_nn as S
+    N = CONFIG["full"]["N"]
+    z, w, info = S.make_data(nbig, seed=BIG_SEED)
+    zt, wt = DC.tens(z, w)
+    Jt, rec = FD.truth_nll(zt, wt, info["S"]), {}
+    for label in labels:
+        r = json.load(open(_base(nbig, seed, label) + "_split.json"))
+        m = FD.make(r["key"], None, info["S"])
+        if SP.MIRROR:
+            m.flow.mirror = True
+        m.load_state_dict(torch.load(_base(nbig, seed, label) + "_split.pt"))
+        with torch.no_grad():
+            rec[label] = (Jt - float(m.nll(zt, wt))) * N / nbig
+        DC.log(f"N{nbig}|s{seed} {label}{ZM}: on {nbig} new stars, as fitted, lnL - lnL_truth {rec[label]:+.2f} per {N}")
+    _dump(rec, out)
+
+
+def run_best(mode="full"):
+    """The blind fit at high statistics (USER 2026-12-17): many starts, every parameter fitted on the nbig stars, the
+    DEEPEST minimum is the answer -- it must be the truth, within its errors.
+
+      1. starts  the teeth of the Delta t scan at every starting density of a0s (none of them the true one); at each
+                 the f0 alone is fitted on the nbig stars (`screen`)
+      2. fits    experiments.free_dt_split on the nbig stars from the `keep` best starts, and from the truth (the
+                 reference: it is not a candidate for the answer)
+      3. answer  the deepest blind minimum; it and every other fit as fitted on nbig stars no fit has seen (`check`)
+    """
+    import numpy as np
+    cfg = BEST[mode]
+    N, nbig, seed = CONFIG["full"]["N"], cfg["nbig"], int(os.environ.get("DIAG_SEEDS", "7").split(",")[0])
+    assert os.environ.get("SNN_DM") == "const" and CASE, "the valley test is defined for SNN_DM=const and an SNN_CASE"
+    cores = int(os.environ.get("SLURM_CPUS_PER_TASK", 2))
+    procs = int(os.environ.get("VAL_PROCS", cores))
+    threads = max(1, cores // procs)
+    me, name, sfx = "experiments.valley_test", f"N{nbig}_s{seed}_{KEY}{ZM}", "" if mode == "full" else "_" + mode
+    f_scr = lambda A0: f"results/VALBEST_{CASE}_N{nbig}_s{seed}_{KEY}{ZM}_screen{A0}.json"    # noqa: E731
+    bad = _pool([(f"{name}_screen{A0}", [me, "screen", str(A0), str(nbig), str(seed), str(cfg["teeth"]), str(cfg["screen_hops"]), f_scr(A0)],
+                  f_scr(A0)) for A0 in cfg["a0s"]], procs, threads)
+    starts = sorted((q for A0 in cfg["a0s"] for q in (_load(f_scr(A0)) or {}).get("rows", [])), key=lambda q: -q["lnL"])
+    if not starts:
+        sys.exit(f"FAILED: {bad}")
+    ref = f"{KEY}@{REF[0]:.0f}x{REF[1]}"
+    labels = [q["label"] for q in starts[:cfg["keep"]]] + [ref]
+    os.environ.update(FDT_START=f"{ZM}_screen", FDT_HOPS=cfg["hops"])
+    fit = lambda lab: _base(nbig, seed, lab) + "_split.json"                # noqa: E731
+    for lab in labels:
+        if os.path.exists(fit(lab)) and "joint" not in (_load(fit(lab)) or {}):
+            os.remove(fit(lab))
+    bad += _pool([(f"{name}_{lab}", ["experiments.free_dt_split", lab, str(nbig), str(seed), str(cfg["wall"])], fit(lab)) for lab in labels],
+                 procs, threads)
+    recs = {lab: r for lab, r in ((lab, _load(fit(lab))) for lab in labels) if r is not None and "joint" in r}
+    bad += [f"{lab}: not complete" for lab in labels if lab not in recs]
+    if not recs:
+        sys.exit(f"FAILED: {bad}")
+    f_chk = f"results/VALBEST_{CASE}_N{nbig}_s{seed}_{KEY}{ZM}_check.json"
+    if not bad:                                     # the check is written once, for the complete set of fits
+        bad += _pool([(f"{name}_check", [me, "check", ",".join(recs), str(nbig), str(seed), f_chk], f_chk)], 1, cores)
+    new, scr, rows = _load(f_chk) or {}, {q["label"]: q for q in starts}, []
+    for lab, r in recs.items():
+        c = np.asarray(r["cov"], float)
+        sg = np.sqrt(np.where(np.diag(c) > 0, np.diag(c), np.nan))
+        q = scr.get(lab, dict(T=REF[0], A=REF[1], lnL=None))
+        rows.append(dict(label=lab, reference=lab == ref, start_T=q["T"], start_A=q["A"], start_lnL=q["lnL"], A=r["A"], T=r["T"],
+                         sigma_A=r["A"] * sg[0], sigma_T=r["T"] * sg[-1], converged=r["converged"], n_negative=r["joint"].get("n_negative"),
+                         lnL=(r["nll_truth"] - r["nll"]) * N / nbig, new=new.get(lab)))
+    blind = [q for q in rows if not q["reference"]]
+    best = max(blind, key=lambda q: q["lnL"])["label"] if blind else None
+    _dump(dict(case=CASE, key=KEY, mirror=bool(ZM), N=N, seed=seed, nbig=nbig, starts=starts, rows=rows, best=best, failed=bad),
+          f"results/VALBEST_{CASE}_s{seed}_{KEY}{ZM}{sfx}.json")
+    print(f"\n{CASE} set {seed} {KEY}{ZM}, every parameter fitted on {nbig} stars, the {len(blind)} best of {len(starts)} starts: "
+          f"lnL - lnL(truth) per {N} stars   (truth: Delta t 800, rho_dm 0.0100)")
+    print(f"{'start':>20s}   {'Delta t':>16s} {'rho_dm':>20s}  {'pulls':>11s}  {'fitted':>8s} {'new stars':>10s}  minimum")
+    for q in sorted(rows, key=lambda q: -q["lnL"]):
+        ok = q["converged"] and not q["n_negative"]
+        tag = " <- the answer" if q["label"] == best else " (reference: started at the truth)" if q["reference"] else ""
+        print(f"{q['start_T']:9.0f} Myr, {0.01 * q['start_A']:.4f}   {q['T']:8.2f} +- {q['sigma_T']:5.2f} {0.01 * q['A']:9.5f} +- {0.01 * q['sigma_A']:.5f}"
+              f"  {(q['T'] - REF[0]) / q['sigma_T']:+5.1f} {(q['A'] - REF[1]) / q['sigma_A']:+5.1f}  {q['lnL']:+8.2f} "
+              f"{q['new'] if q['new'] is not None else float('nan'):+10.2f}  {'clean' if ok else 'NOT clean'}{tag}", flush=True)
+    if bad:
+        sys.exit(f"FAILED pieces (the job is not complete; run it again): {bad}")
+
+
 if __name__ == "__main__":
     cmd, a = (sys.argv[1] if len(sys.argv) > 1 else "run"), sys.argv[2:]
     if cmd == "run":
         run(*a)
+    elif cmd == "run_best":
+        run_best(*a)
+    elif cmd == "screen":
+        screen(float(a[0]), int(a[1]), int(a[2]), int(a[3]), int(a[4]), a[5])
+    elif cmd == "check":
+        check(a[0].split(","), int(a[1]), int(a[2]), a[3])
     elif cmd == "scan":
         scan(int(a[0]), int(a[1]), int(a[2]), a[3])
     elif cmd == "big":
         big(a[0], a[1], int(a[2]), int(a[3]), int(a[4]), int(a[5]), a[6])
-    elif cmd == "time":
-        unit_costs()
+    elif cmd == "time":                              # time [N,N,...] [key,key,...]
+        unit_costs(*([tuple(int(v) for v in a[0].split(","))] if a else []), *([tuple(a[1].split(","))] if len(a) > 1 else []))
     else:
         sys.exit(__doc__)

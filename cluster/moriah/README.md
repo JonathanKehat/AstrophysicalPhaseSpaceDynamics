@@ -186,3 +186,20 @@ MAX_PARALLEL=8 bash cluster/moriah/submit_valley.sh     # 63 jobs, one L4 + 4 co
 The pilot prints the unit costs on one CPU core, on the GPU, and on the GPU with 4 processes at once; the job sizes
 above assume the GPU is no slower than the laptop per fit (not yet measured: the split fitter has never run on a GPU).
 Download: `run_valley/results/VAL_*.json` (+ `FDTC_*_split.json`, `*_big_*.json` for the details).
+
+### The blind fit on 60 000 stars (2026-12-17)
+
+Indices 141–167 (`valleybest_*`): 3 mocks × 3 data sets × (true family 141–149, NF 16 z-mirror 150–158, NF 32 z-mirror
+159–167). One job (`valley_test.run_best`): the Δt teeth at 10 starting densities (0.0055 … 0.0145, never the true
+0.0100) with f0 alone fitted on the 60 000 stars at each; the 7 best starts and one reference start at the truth are
+then fitted in every parameter on the 60 000 stars; the deepest blind minimum is the answer, checked on 60 000 stars no
+fit has seen. Output: `results/VALBEST_<case>_s<seed>_<key>[_zm].json`. Needs nothing from the `valley_*` jobs.
+
+```bash
+PILOT=best bash cluster/moriah/submit_valley.sh                    # before: one L4 + 8 cores, <= 3 h; the pieces of a fit on
+cat run_valley/logs/valley_best_pilot_*.out                        # 60 000 stars at 1, 2, 4, 8 processes per card (UNIT lines)
+BEST=1 INDICES=141,150,159 bash cluster/moriah/submit_valley.sh    # first: one job per model (they count for the full run)
+BEST=1 MAX_PARALLEL=12 bash cluster/moriah/submit_valley.sh        # the rest; 16-hour limit, one L4 + 4 cores + 24 GB each
+```
+
+Expected (not measured: no full fit has run on 60 000 stars): true family ~0.5 h, NF 16 ~2 h, NF 32 6–10 h per job.

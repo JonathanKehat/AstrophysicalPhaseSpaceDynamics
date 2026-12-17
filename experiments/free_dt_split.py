@@ -39,8 +39,10 @@ from experiments.free_dt_newton import tr_step      # noqa: E402
 TOL = 1e-4                                          # outer Newton decrement at the stop [nats]
 KICK = 0.3                                          # r.m.s. kick of every f0 parameter in a hop
 MIRROR = os.environ.get("FDT_MIRROR") == "z"        # the flow restricted to f0(z, w) = f0(-z, w) (JointFlow(mirror=True))
-START = os.environ.get("FDT_START", "")             # suffix of the state to start from ("_split": a split fit's end)
+START = os.environ.get("FDT_START", "")             # suffix of the state to start from ("_split": a split fit's end;
+#                                                     "[_zm]_screen": a start of valley_test.run_best)
 OUT = "_zm" if MIRROR else ""
+HOPS = tuple(int(v) for v in os.environ.get("FDT_HOPS", "30,4").split(","))    # basin hops at the start / stop, along the way
 
 
 # ---- inner: the f0 parameters on a fixed cloud ------------------------------------------------------------------
@@ -251,7 +253,7 @@ def main(label, N=4000, seed=7, wall_min=60):
         if J1 < J2:
             vector_to_parameters(keep, O.f0)
     base += OUT
-    x, phi, trace, conv, lam, V = tr_newton(O, O.x(), O.phi(), np.random.default_rng(seed), 60.0 * wall_min, tag=label)
+    x, phi, trace, conv, lam, V = tr_newton(O, O.x(), O.phi(), np.random.default_rng(seed), 60.0 * wall_min, tag=label, hops=HOPS)
     DC.save_atomic(torch.save, DC.state_of(m), base + "_split.pt")
     A, h, T = FD._point(m)
     D3 = np.diag([FD._UNIT[n] for n in FD.POT])

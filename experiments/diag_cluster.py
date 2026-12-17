@@ -57,6 +57,12 @@ def grid():
             g += [(f"valley_{c}_s{s}_{k}{'_zm' if zm else ''}", c, "valley_test", "run", "full",
                    dict(SNN_DM="const", VAL_KEY=k, DIAG_SEEDS=str(s), **({"FDT_MIRROR": "z"} if zm else {})))
                   for k, zm in (("true", 0), ("NF8", 0), ("NF16", 0), ("NF32", 0), ("NF8", 1), ("NF16", 1), ("NF32", 1))]
+    # 2026-12-17: the blind fit at high statistics, every parameter fitted on 60 000 stars from the best of many starts
+    # (experiments.valley_test.run_best); the true family and the z-mirror flows, the cheapest model first
+    for k, zm in (("true", 0), ("NF16", 1), ("NF32", 1)):
+        for c in ("shifted", "w10_20", "iso"):
+            g += [(f"valleybest_{c}_s{s}_{k}{'_zm' if zm else ''}", c, "valley_test", "run_best", "full",
+                   dict(SNN_DM="const", VAL_KEY=k, DIAG_SEEDS=str(s), **({"FDT_MIRROR": "z"} if zm else {}))) for s in SEEDS]
     return g
 
 
@@ -143,14 +149,14 @@ if __name__ == "__main__":
     G = grid()
     if cmd == "list":
         for i, g in enumerate(G):
-            print(f"{i:2d}  {g[0]:28s} {g[2]}.{g[3]}({g[4] or ''})")
+            print(f"{i:2d}  {g[0]:31s} {g[2]}.{g[3]}({g[4] or ''})")
         print(f"{len(G)} jobs")
     elif cmd == "todo":
         pre = sys.argv[2] if len(sys.argv) > 2 else ""
         print(",".join(str(i) for i in range(len(G)) if G[i][0].startswith(pre) and not is_done(i)))
     elif cmd == "status":
         for i, g in enumerate(G):
-            print(f"{i:2d}  {g[0]:28s} {'done' if is_done(i) else '-'}")
+            print(f"{i:2d}  {g[0]:31s} {'done' if is_done(i) else '-'}")
         print(f"{sum(is_done(i) for i in range(len(G)))} of {len(G)} complete")
     elif cmd == "run":
         run(int(sys.argv[sys.argv.index("--index") + 1]))
