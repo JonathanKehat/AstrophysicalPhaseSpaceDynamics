@@ -41,7 +41,7 @@ CONFIG = {"full": dict(N=4000, nbig=60000, teeth=3, wall=90, hops=12, a0s=A0S),
           "smoke": dict(N=1500, nbig=6000, teeth=1, wall=2, hops=2, a0s=A0S[:1])}
 # the blind fit on nbig stars (run_best): starting densities (the true 1.0 is not one of them), teeth per density,
 # basin hops of a start, full fits kept, their time limit [min] and basin hops (free_dt_split.HOPS)
-BEST = {"full": dict(nbig=60000, a0s=tuple(round(0.55 + 0.1 * i, 2) for i in range(10)), teeth=5, screen_hops=3, keep=7, wall=240, hops="10,2"),
+BEST = {"full": dict(nbig=60000, a0s=tuple(round(0.55 + 0.1 * i, 2) for i in range(10)), teeth=5, screen_hops=3, keep=7, wall=360, hops="10,2"),
         "smoke": dict(nbig=6000, a0s=(0.75, 1.25), teeth=2, screen_hops=1, keep=2, wall=2, hops="2,1")}
 CASE, KEY = os.environ.get("SNN_CASE", ""), os.environ.get("VAL_KEY", "NF16")
 ZM = "_zm" if os.environ.get("FDT_MIRROR") == "z" else ""

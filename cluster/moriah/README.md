@@ -199,7 +199,9 @@ fit has seen. Output: `results/VALBEST_<case>_s<seed>_<key>[_zm].json`. Needs no
 PILOT=best bash cluster/moriah/submit_valley.sh                    # before: one L4 + 8 cores, <= 3 h; the pieces of a fit on
 cat run_valley/logs/valley_best_pilot_*.out                        # 60 000 stars at 1, 2, 4, 8 processes per card (UNIT lines)
 BEST=1 INDICES=141,150,159 bash cluster/moriah/submit_valley.sh    # first: one job per model (they count for the full run)
-BEST=1 MAX_PARALLEL=12 bash cluster/moriah/submit_valley.sh        # the rest; 16-hour limit, one L4 + 4 cores + 24 GB each
+BEST=1 MAX_PARALLEL=12 bash cluster/moriah/submit_valley.sh        # the rest; 16-hour limit, one L4 + 8 cores + 32 GB each
 ```
 
-Expected (not measured: no full fit has run on 60 000 stars): true family ~0.5 h, NF 16 ~2 h, NF 32 6–10 h per job.
+Pilot 47421431 (one L4, 60 000 stars, NF 32 z-mirror): one basin hop 65 s alone, 140 s at 2, 282 s at 4, 352 s at 8
+processes per card (throughput 1, 0.92, 0.92, 1.45); 2.7 GiB of GPU memory per fit; one CPU core is 6-18x slower than
+the card alone. Hence 8 fits at once. Expected per job: true family ~0.3 h, NF 16 ~0.7 h, NF 32 ~7 h.

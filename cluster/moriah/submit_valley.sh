@@ -21,6 +21,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CODE_DIR="$(cd "$HERE/../.." && pwd)"
 export VENV_DIR="${VENV_DIR:-/sci/labs/orenslone/$USER/venvs/phasespace}"
 export OUT_DIR="${OUT_DIR:-$CODE_DIR/run_valley}"
+# the blind fits on 60 000 stars: 8 fits at once on the card (pilot 47421431: 1.45x the throughput of one alone; 4 at once 0.92x)
+if [[ -n "${BEST:-}" ]]; then export CPUS="${CPUS:-8}" MEM="${MEM:-32G}"; fi
 export DEVICE="${DEVICE:-cuda}" CPUS="${CPUS:-4}" MEM="${MEM:-24G}" TIME="${TIME:-08:00:00}"
 mkdir -p "$OUT_DIR/results" "$OUT_DIR/logs"
 
